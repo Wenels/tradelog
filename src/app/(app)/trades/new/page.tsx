@@ -1,16 +1,61 @@
-import { PhasePlaceholder } from "@/components/ui/phase-placeholder";
+import { createClient } from "@/lib/supabase/server";
+import {
+  DEFAULT_PIP_SIZES,
+  ensureUserSettings,
+} from "@/lib/supabase/ensure-user-settings";
+import { resolveActiveAccount } from "@/lib/accounts/active-account";
+import { getAccountsWithBalances } from "@/lib/accounts/account-balances";
+import { TradeForm } from "@/components/trades/trade-form";
 
-export default function NewTradePage() {
+type NewTradePageProps = {
+  searchParams: Promise<{
+    symbol?: string;
+    entry?: string;
+    sl?: string;
+    lot?: string;
+  }>;
+};
+
+export default async function NewTradePage({ searchParams }: NewTradePageProps) {
+  const params = await searchParams;
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  const [{ accounts, error }, settings] = await Promise.all([
+    getAccountsWithBalances(supabase),
+    user ? ensureUserSettings(supabase, user.id) : Promise.resolve(null),
+  ]);
+
+  if (error) {
+    return (
+      <div
+        role="alert"
+        className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-300"
+      >
+        Failed to load accounts: {error}
+      </div>
+    );
+  }
+
+  const activeAccount = await resolveActiveAccount(accounts);
+
   return (
-    <PhasePlaceholder
-      title="Log Trade"
-      phase="Phase 2"
-      description="Fast grouped trade entry form with built-in position size calculator, auto-pips, and R-multiple calculation."
-      plannedFeatures={[
-        "Grouped sections: Trade details, Context (4H bias, session, entry type, zone), Management, Pre-trade checklist, and Psychology",
-        "Live position size calculator with XAUUSD 100 oz contract math, round-down lot step (0.01), and Use this lot size button",
-        "Auto-calculated sl_pips, tp_pips, risk_usd (with override), risk %, and r_multiple",
-      ]}
+    <TradeForm
+      mode="create"
+      accounts={accounts}
+      defaultAccountId={activeAccount?.id ?? null}
+      pipSizeMap={settings?.pip_size_per_symbol ?? DEFAULT_PIP_SIZES}
+      maxRiskPerTradeUsd={
+        settings ? Number(settings.max_risk_per_trade_usd) : 50
+      }
+      prefill={{
+        symbol: params.symbol,
+        entry: params.entry,
+        sl: params.sl,
+        lot: params.lot,
+      }}
     />
   );
 }
