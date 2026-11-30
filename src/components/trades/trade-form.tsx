@@ -1,0 +1,1129 @@
+"use client";
+
+import { useMemo, useState, type FormEvent } from "react";
+import { useRouter } from "next/navigation";
+import Link from "next/link";
+import {
+  AlertTriangle,
+  ArrowLeft,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Loader2,
+  Save,
+} from "lucide-react";
+import type {
+  ChecklistItems,
+  Direction,
+  EntryType,
+  HtfBias,
+  PipSizeMap,
+  TradeInsert,
+  TradeRow,
+  TradingSession,
+} from "@/types/database";
+import type { AccountWithBalance } from "@/lib/accounts/account-balances";
+import { createClient } from "@/lib/supabase/client";
+import {
+  calculatePlannedRR,
+  calculateRiskPercent,
+  calculateRiskUsdFromLot,
+  calculateRMultiple,
+  calculateSlPips,
+  calculateTpPips,
+  getPipSize,
+  normalizeSymbol,
+} from "@/lib/trading/calculations";
+import { PositionSizeCalculator } from "@/components/calculator/position-size-calculator";
+
+const COMMON_SYMBOLS = ["XAUUSD", "EURUSD", "GBPAUD"] as const;
+const SESSIONS: TradingSession[] = ["Asia", "London", "New York"];
+const ENTRY_TYPES: EntryType[] = [
+  "FVG",
+  "Breaker Block",
+  "Order Block",
+  "Supply-Demand",
+  "Other",
+];
+
+const CHECKLIST_FIELDS: Array<{
+  key: keyof ChecklistItems;
+  label: string;
+}> = [
+  { key: "htf_bias_confirmed", label: "4H bias confirmed" },
+  { key: "m15_bos", label: "15M Break of Structure (BOS)" },
+  {
+    key: "zone_premium_discount",
+    label: "Zone in premium (sell) / discount (buy)",
+  },
+  { key: "not_ranging", label: "Not a ranging market" },
+  { key: "sl_at_invalidation", label: "SL placed at structural invalidation" },
+];
+
+function toLocalDateTimeInput(isoString: string | null | undefined): string {
+  const date = isoString ? new Date(isoString) : new Date();
+  if (Number.isNaN(date.getTime())) {
+    return "";
+  }
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(
+    date.getDate()
+  )}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function toIsoOrNull(localDateTime: string): string | null {
+  if (!localDateTime.trim()) return null;
+  const parsed = new Date(localDateTime);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return parsed.toISOString();
+}
+
+function parseOptionalNumber(raw: string): number | null {
+  if (!raw.trim()) return null;
+  const num = Number(raw);
+  return Number.isFinite(num) ? num : null;
+}
+
+type TradeFormPrefill = {
+  symbol?: string;
+  entry?: string;
+  sl?: string;
+  lot?: string;
+};
+
+type TradeFormProps = {
+  mode: "create" | "edit";
+  accounts: AccountWithBalance[];
+  defaultAccountId: string | null;
+  pipSizeMap: PipSizeMap;
+  maxRiskPerTradeUsd: number;
+  initialTrade?: TradeRow;
+  prefill?: TradeFormPrefill;
+};
+
+export function TradeForm({
+  mode,
+  accounts,
+  defaultAccountId,
+  pipSizeMap,
+  maxRiskPerTradeUsd,
+  initialTrade,
+  prefill,
+}: TradeFormProps) {
+  const router = useRouter();
+  const [showCalculator, setShowCalculator] = useState(
+    mode === "create" && !prefill?.lot
+  );
+
+  const [accountId, setAccountId] = useState<string>(
+    initialTrade?.account_id ??
+      defaultAccountId ??
+      accounts.find((a) => !a.is_archived)?.id ??
+      accounts[0]?.id ??
+      ""
+  );
+  const [symbol, setSymbol] = useState<string>(
+    initialTrade?.symbol ?? prefill?.symbol ?? "XAUUSD"
+  );
+  const [direction, setDirection] = useState<Direction>(
+    initialTrade?.direction ?? "buy"
+  );
+  const [lotSizeInput, setLotSizeInput] = useState<string>(
+    initialTrade ? String(initialTrade.lot_size) : (prefill?.lot ?? "0.02")
+  );
+  const [openTime, setOpenTime] = useState<string>(() =>
+    initialTrade
+      ? toLocalDateTimeInput(initialTrade.open_time)
+      : toLocalDateTimeInput(null)
+  );
+  const [closeTime, setCloseTime] = useState<string>(() =>
+    initialTrade?.close_time
+      ? toLocalDateTimeInput(initialTrade.close_time)
+      : ""
+  );
+  const [entryPriceInput, setEntryPriceInput] = useState<string>(
+    initialTrade ? String(initialTrade.entry_price) : (prefill?.entry ?? "")
+  );
+  const [stopLossInput, setStopLossInput] = useState<string>(
+    initialTrade?.stop_loss != null
+      ? String(initialTrade.stop_loss)
+      : (prefill?.sl ?? "")
+  );
+  const [takeProfitInput, setTakeProfitInput] = useState<string>(
+    initialTrade?.take_profit != null ? String(initialTrade.take_profit) : ""
+  );
+  const [exitPriceInput, setExitPriceInput] = useState<string>(
+    initialTrade?.exit_price != null ? String(initialTrade.exit_price) : ""
+  );
+  const [pnlUsdInput, setPnlUsdInput] = useState<string>(
+    initialTrade?.pnl_usd != null ? String(initialTrade.pnl_usd) : ""
+  );
+
+  const [overrideRiskUsd, setOverrideRiskUsd] = useState<boolean>(false);
+  const [customRiskUsdInput, setCustomRiskUsdInput] = useState<string>(
+    initialTrade?.risk_usd != null ? String(initialTrade.risk_usd) : ""
+  );
+
+  // Required system context on manual form
+  const [session, setSession] = useState<TradingSession | "">(
+    initialTrade?.session ?? "London"
+  );
+  const [htfBias, setHtfBias] = useState<HtfBias | "">(
+    initialTrade?.htf_bias ?? "bullish"
+  );
+  const [entryType, setEntryType] = useState<EntryType | "">(
+    initialTrade?.entry_type ?? "FVG"
+  );
+  const [biasFlipRecent, setBiasFlipRecent] = useState<boolean>(
+    initialTrade?.bias_flip_recent ?? false
+  );
+  const [zoneCorrect, setZoneCorrect] = useState<boolean>(
+    initialTrade?.zone_correct ?? false
+  );
+  const [liquidityTarget, setLiquidityTarget] = useState<boolean>(
+    initialTrade?.liquidity_target ?? false
+  );
+
+  // Management
+  const [beHit, setBeHit] = useState<boolean>(initialTrade?.be_hit ?? false);
+  const [partialTaken, setPartialTaken] = useState<boolean>(
+    initialTrade?.partial_taken ?? false
+  );
+  const [reachedTpAfterExit, setReachedTpAfterExit] = useState<boolean>(
+    initialTrade?.reached_tp_after_exit ?? false
+  );
+
+  // Pre-trade checklist & plan adherence
+  const [checklistItems, setChecklistItems] = useState<ChecklistItems>(
+    initialTrade?.checklist_items ?? {
+      htf_bias_confirmed: false,
+      m15_bos: false,
+      zone_premium_discount: false,
+      not_ranging: false,
+      sl_at_invalidation: false,
+    }
+  );
+  const [followedPlan, setFollowedPlan] = useState<boolean>(
+    initialTrade?.followed_plan ?? true
+  );
+  const [notes, setNotes] = useState<string>(initialTrade?.notes ?? "");
+
+  const [saving, setSaving] = useState<boolean>(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const selectedAccount =
+    accounts.find((acc) => acc.id === accountId) ?? accounts[0] ?? null;
+  const accountBalance = selectedAccount?.current_balance ?? 1000;
+  const pipSize = getPipSize(symbol, pipSizeMap);
+
+  const calculations = useMemo(() => {
+    const entry = parseOptionalNumber(entryPriceInput);
+    const sl = parseOptionalNumber(stopLossInput);
+    const tp = parseOptionalNumber(takeProfitInput);
+    const lot = parseOptionalNumber(lotSizeInput);
+    const pnl = parseOptionalNumber(pnlUsdInput);
+
+    const slPips = calculateSlPips(entry, sl, pipSize);
+    const tpPips = calculateTpPips(entry, tp, pipSize);
+    const plannedRR = calculatePlannedRR(slPips, tpPips);
+
+    const autoRiskUsd =
+      lot != null && lot > 0 && slPips != null && slPips > 0
+        ? calculateRiskUsdFromLot({
+            lotSize: lot,
+            slPips,
+            symbol,
+            pipSize,
+          })
+        : null;
+
+    const customRisk = parseOptionalNumber(customRiskUsdInput);
+    const effectiveRiskUsd = overrideRiskUsd ? customRisk : autoRiskUsd;
+
+    const actualRiskPercent = calculateRiskPercent(
+      effectiveRiskUsd,
+      accountBalance
+    );
+    const rMultiple = calculateRMultiple(pnl, effectiveRiskUsd);
+
+    const slWrongSide =
+      entry != null &&
+      sl != null &&
+      ((direction === "buy" && sl >= entry) ||
+        (direction === "sell" && sl <= entry));
+
+    const againstHtfBias =
+      (htfBias === "bullish" && direction === "sell") ||
+      (htfBias === "bearish" && direction === "buy");
+
+    return {
+      slPips,
+      tpPips,
+      plannedRR,
+      autoRiskUsd,
+      effectiveRiskUsd,
+      actualRiskPercent,
+      rMultiple,
+      slWrongSide,
+      againstHtfBias,
+    };
+  }, [
+    entryPriceInput,
+    stopLossInput,
+    takeProfitInput,
+    lotSizeInput,
+    pnlUsdInput,
+    pipSize,
+    symbol,
+    overrideRiskUsd,
+    customRiskUsdInput,
+    accountBalance,
+    direction,
+    htfBias,
+  ]);
+
+  const checkedCount = CHECKLIST_FIELDS.filter(
+    (f) => Boolean(checklistItems[f.key])
+  ).length;
+  const checklistPassed = checkedCount === CHECKLIST_FIELDS.length;
+
+  function toggleChecklistItem(key: keyof ChecklistItems) {
+    setChecklistItems((prev) => ({
+      ...prev,
+      [key]: !prev[key],
+    }));
+  }
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setErrorMessage(null);
+
+    if (!accountId) {
+      setErrorMessage("Please select or create a trading account first.");
+      return;
+    }
+
+    const normalizedSym = normalizeSymbol(symbol);
+    const lot = parseOptionalNumber(lotSizeInput);
+    const entry = parseOptionalNumber(entryPriceInput);
+    const sl = parseOptionalNumber(stopLossInput);
+    const tp = parseOptionalNumber(takeProfitInput);
+    const exit = parseOptionalNumber(exitPriceInput);
+    const pnl = parseOptionalNumber(pnlUsdInput);
+    const openIso = toIsoOrNull(openTime);
+    const closeIso = toIsoOrNull(closeTime);
+
+    if (!normalizedSym) {
+      setErrorMessage("Symbol is required.");
+      return;
+    }
+    if (lot == null || lot <= 0) {
+      setErrorMessage("Lot size must be greater than 0.");
+      return;
+    }
+    if (!openIso) {
+      setErrorMessage("Valid open time is required.");
+      return;
+    }
+    if (entry == null || entry <= 0) {
+      setErrorMessage("Entry price is required.");
+      return;
+    }
+    if (sl == null || sl <= 0) {
+      setErrorMessage(
+        "Stop loss is required on manual trade entries (CSV imports may omit it)."
+      );
+      return;
+    }
+    if (!session || !htfBias || !entryType) {
+      setErrorMessage(
+        "Session, 4H Bias, and Entry Type are all required on manual trade entries."
+      );
+      return;
+    }
+    if (closeIso && new Date(closeIso).getTime() < new Date(openIso).getTime()) {
+      setErrorMessage("Close time cannot be earlier than open time.");
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const supabase = createClient();
+      const payload: TradeInsert = {
+        account_id: accountId,
+        symbol: normalizedSym,
+        direction,
+        lot_size: lot,
+        open_time: openIso,
+        close_time: closeIso,
+        entry_price: entry,
+        exit_price: exit,
+        stop_loss: sl,
+        take_profit: tp,
+        pnl_usd: pnl,
+        sl_pips: calculations.slPips,
+        tp_pips: calculations.tpPips,
+        risk_usd: calculations.effectiveRiskUsd,
+        r_multiple: calculations.rMultiple,
+        session,
+        htf_bias: htfBias,
+        bias_flip_recent: biasFlipRecent,
+        entry_type: entryType,
+        zone_correct: zoneCorrect,
+        liquidity_target: liquidityTarget,
+        be_hit: beHit,
+        partial_taken: partialTaken,
+        reached_tp_after_exit: reachedTpAfterExit,
+        checklist_passed: checklistPassed,
+        checklist_items: checklistItems,
+        followed_plan: followedPlan,
+        notes: notes.trim() ? notes.trim() : null,
+      };
+
+      if (mode === "create") {
+        const { data, error } = await supabase
+          .from("trades")
+          .insert(payload)
+          .select("id")
+          .single();
+
+        if (error) {
+          setErrorMessage(error.message);
+          return;
+        }
+
+        router.push(`/trades/${data.id}`);
+        router.refresh();
+        return;
+      }
+
+      if (!initialTrade) {
+        setErrorMessage("Missing trade record to update.");
+        return;
+      }
+
+      const { error } = await supabase
+        .from("trades")
+        .update(payload)
+        .eq("id", initialTrade.id);
+
+      if (error) {
+        setErrorMessage(error.message);
+        return;
+      }
+
+      router.push(`/trades/${initialTrade.id}`);
+      router.refresh();
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Failed to save trade."
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (accounts.length === 0) {
+    return (
+      <div className="rounded-xl border border-dashed border-zinc-800 bg-zinc-900/40 p-8 text-center">
+        <h2 className="text-base font-semibold text-zinc-100">
+          Create a Trading Account First
+        </h2>
+        <p className="mt-1 text-sm text-zinc-400">
+          Trades must belong to a Demo or Live account so demo history stays
+          isolated.
+        </p>
+        <Link
+          href="/accounts"
+          className="mt-4 inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-zinc-950 transition hover:bg-emerald-400"
+        >
+          Go to Accounts
+        </Link>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">
+            {mode === "create" ? "Log Trade" : "Edit Trade"}
+          </h1>
+          <p className="mt-1 text-sm text-zinc-400">
+            {selectedAccount
+              ? `${selectedAccount.name} (${selectedAccount.type.toUpperCase()}) · Current balance: $${accountBalance.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+              : "Record execution, structural context, and checklist adherence."}
+          </p>
+        </div>
+
+        <Link
+          href={
+            mode === "edit" && initialTrade
+              ? `/trades/${initialTrade.id}`
+              : "/trades"
+          }
+          className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          Cancel
+        </Link>
+      </div>
+
+      {/* Collapsible embedded Position Size Calculator */}
+      <div className="space-y-3">
+        <button
+          type="button"
+          onClick={() => setShowCalculator((prev) => !prev)}
+          className="flex w-full items-center justify-between rounded-xl border border-zinc-800 bg-zinc-900/60 px-4 py-3 text-left text-sm font-medium text-zinc-200 transition hover:border-zinc-700"
+        >
+          <span>
+            Position Size Calculator{" "}
+            <span className="ml-2 text-xs font-normal text-zinc-400">
+              (Synced with {normalizeSymbol(symbol) || "symbol"} entry &amp; SL)
+            </span>
+          </span>
+          {showCalculator ? (
+            <ChevronUp className="h-4 w-4 text-zinc-400" />
+          ) : (
+            <ChevronDown className="h-4 w-4 text-zinc-400" />
+          )}
+        </button>
+
+        {showCalculator && (
+          <PositionSizeCalculator
+            embedded
+            initialBalance={accountBalance}
+            pipSizeMap={pipSizeMap}
+            maxRiskPerTradeUsd={maxRiskPerTradeUsd}
+            symbol={symbol}
+            entryPrice={entryPriceInput}
+            stopLoss={stopLossInput}
+            onSymbolChange={(next) => setSymbol(next)}
+            onEntryPriceChange={(next) => setEntryPriceInput(next)}
+            onStopLossChange={(next) => setStopLossInput(next)}
+            onApplyLotSize={(lot) => {
+              setLotSizeInput(lot.toFixed(2));
+              setOverrideRiskUsd(false);
+            }}
+          />
+        )}
+      </div>
+
+      {errorMessage && (
+        <div
+          role="alert"
+          className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-300"
+        >
+          {errorMessage}
+        </div>
+      )}
+
+      <form onSubmit={handleSubmit} className="space-y-6">
+        {/* Section 1: Trade Details */}
+        <section className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5">
+          <h2 className="text-sm font-semibold text-zinc-100">
+            1. Trade Details
+          </h2>
+
+          <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <label
+                htmlFor="trade-account"
+                className="mb-1.5 block text-xs font-medium text-zinc-400"
+              >
+                Account
+              </label>
+              <select
+                id="trade-account"
+                value={accountId}
+                onChange={(e) => setAccountId(e.target.value)}
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+              >
+                {accounts
+                  .filter((a) => !a.is_archived || a.id === accountId)
+                  .map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      [{acc.type.toUpperCase()}] {acc.name}
+                    </option>
+                  ))}
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="trade-symbol"
+                className="mb-1.5 block text-xs font-medium text-zinc-400"
+              >
+                Symbol
+              </label>
+              <div className="flex gap-1.5">
+                <input
+                  id="trade-symbol"
+                  type="text"
+                  required
+                  value={symbol}
+                  onChange={(e) => setSymbol(normalizeSymbol(e.target.value))}
+                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-sm uppercase text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+                />
+                {COMMON_SYMBOLS.map((sym) => (
+                  <button
+                    key={sym}
+                    type="button"
+                    onClick={() => setSymbol(sym)}
+                    className={`rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
+                      normalizeSymbol(symbol) === sym
+                        ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
+                        : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    {sym.slice(0, 3)}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <span className="mb-1.5 block text-xs font-medium text-zinc-400">
+                Direction
+              </span>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDirection("buy")}
+                  className={`rounded-lg border py-2 text-sm font-semibold transition ${
+                    direction === "buy"
+                      ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-300"
+                      : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  BUY
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDirection("sell")}
+                  className={`rounded-lg border py-2 text-sm font-semibold transition ${
+                    direction === "sell"
+                      ? "border-rose-500/60 bg-rose-500/15 text-rose-300"
+                      : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  SELL
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="trade-lot"
+                className="mb-1.5 block text-xs font-medium text-zinc-400"
+              >
+                Lot Size
+              </label>
+              <input
+                id="trade-lot"
+                type="number"
+                step="0.01"
+                min="0.01"
+                required
+                value={lotSizeInput}
+                onChange={(e) => setLotSizeInput(e.target.value)}
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-sm text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="trade-entry"
+                className="mb-1.5 block text-xs font-medium text-zinc-400"
+              >
+                Entry Price *
+              </label>
+              <input
+                id="trade-entry"
+                type="number"
+                step="any"
+                required
+                value={entryPriceInput}
+                onChange={(e) => setEntryPriceInput(e.target.value)}
+                placeholder="2650.00"
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="trade-sl"
+                className="mb-1.5 block text-xs font-medium text-zinc-400"
+              >
+                Stop Loss *
+              </label>
+              <input
+                id="trade-sl"
+                type="number"
+                step="any"
+                required
+                value={stopLossInput}
+                onChange={(e) => setStopLossInput(e.target.value)}
+                placeholder="2645.00"
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="trade-tp"
+                className="mb-1.5 block text-xs font-medium text-zinc-400"
+              >
+                Take Profit
+              </label>
+              <input
+                id="trade-tp"
+                type="number"
+                step="any"
+                value={takeProfitInput}
+                onChange={(e) => setTakeProfitInput(e.target.value)}
+                placeholder="2670.00"
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="trade-exit"
+                className="mb-1.5 block text-xs font-medium text-zinc-400"
+              >
+                Exit Price (if closed)
+              </label>
+              <input
+                id="trade-exit"
+                type="number"
+                step="any"
+                value={exitPriceInput}
+                onChange={(e) => setExitPriceInput(e.target.value)}
+                placeholder="Leave blank if open"
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="trade-open-time"
+                className="mb-1.5 block text-xs font-medium text-zinc-400"
+              >
+                Open Time *
+              </label>
+              <input
+                id="trade-open-time"
+                type="datetime-local"
+                required
+                value={openTime}
+                onChange={(e) => setOpenTime(e.target.value)}
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="trade-close-time"
+                className="mb-1.5 block text-xs font-medium text-zinc-400"
+              >
+                Close Time (if closed)
+              </label>
+              <input
+                id="trade-close-time"
+                type="datetime-local"
+                value={closeTime}
+                onChange={(e) => setCloseTime(e.target.value)}
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="trade-pnl"
+                className="mb-1.5 block text-xs font-medium text-zinc-400"
+              >
+                Net P&amp;L ($ incl. swap/comm)
+              </label>
+              <input
+                id="trade-pnl"
+                type="number"
+                step="0.01"
+                value={pnlUsdInput}
+                onChange={(e) => setPnlUsdInput(e.target.value)}
+                placeholder="Leave blank if open"
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <div className="mb-1.5 flex items-center justify-between text-xs font-medium text-zinc-400">
+                <span>Risk ($)</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!overrideRiskUsd && calculations.autoRiskUsd != null) {
+                      setCustomRiskUsdInput(String(calculations.autoRiskUsd));
+                    }
+                    setOverrideRiskUsd((prev) => !prev);
+                  }}
+                  className="text-emerald-400 hover:text-emerald-300"
+                >
+                  {overrideRiskUsd ? "Use auto" : "Override $"}
+                </button>
+              </div>
+              {overrideRiskUsd ? (
+                <input
+                  aria-label="Override dollar risk"
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  value={customRiskUsdInput}
+                  onChange={(e) => setCustomRiskUsdInput(e.target.value)}
+                  className="w-full rounded-lg border border-amber-500/50 bg-zinc-950 px-3 py-2 font-mono text-sm text-zinc-100 focus:outline-none"
+                />
+              ) : (
+                <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/70 px-3 py-2 font-mono text-sm text-zinc-200">
+                  {calculations.autoRiskUsd != null
+                    ? `$${calculations.autoRiskUsd.toFixed(2)}`
+                    : "—"}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Read-only live calculation bar */}
+          <div className="mt-4 grid gap-3 rounded-lg border border-zinc-800/80 bg-zinc-950/60 p-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <span className="block text-[11px] uppercase tracking-wider text-zinc-500">
+                SL Distance
+              </span>
+              <span className="font-mono text-sm font-semibold text-zinc-100">
+                {calculations.slPips != null
+                  ? `${calculations.slPips} pips`
+                  : "—"}
+              </span>
+              <span className="ml-1.5 text-[11px] text-zinc-500">
+                (pip size: {pipSize})
+              </span>
+            </div>
+
+            <div>
+              <span className="block text-[11px] uppercase tracking-wider text-zinc-500">
+                TP Distance &amp; Planned R:R
+              </span>
+              <span className="font-mono text-sm font-semibold text-zinc-100">
+                {calculations.tpPips != null
+                  ? `${calculations.tpPips} pips`
+                  : "—"}
+              </span>
+              {calculations.plannedRR != null && (
+                <span className="ml-2 font-mono text-xs text-emerald-400">
+                  1 : {calculations.plannedRR}
+                </span>
+              )}
+            </div>
+
+            <div>
+              <span className="block text-[11px] uppercase tracking-wider text-zinc-500">
+                Actual Risk % of Balance
+              </span>
+              <span className="font-mono text-sm font-semibold text-zinc-100">
+                {calculations.actualRiskPercent != null
+                  ? `${calculations.actualRiskPercent.toFixed(2)}%`
+                  : "—"}
+              </span>
+            </div>
+
+            <div>
+              <span className="block text-[11px] uppercase tracking-wider text-zinc-500">
+                R-Multiple (Net P&amp;L / Risk)
+              </span>
+              <span
+                className={`font-mono text-sm font-bold ${
+                  calculations.rMultiple == null
+                    ? "text-zinc-400"
+                    : calculations.rMultiple > 0
+                      ? "text-emerald-400"
+                      : calculations.rMultiple < 0
+                        ? "text-rose-400"
+                        : "text-zinc-200"
+                }`}
+              >
+                {calculations.rMultiple != null
+                  ? `${calculations.rMultiple > 0 ? "+" : ""}${calculations.rMultiple.toFixed(2)}R`
+                  : "Open / Pending"}
+              </span>
+            </div>
+          </div>
+
+          {calculations.slWrongSide && (
+            <div className="mt-3 flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+              <span>
+                Stop loss is on the wrong side of entry for a{" "}
+                {direction.toUpperCase()} trade. Double-check your price.
+              </span>
+            </div>
+          )}
+
+          {calculations.effectiveRiskUsd != null &&
+            calculations.effectiveRiskUsd > maxRiskPerTradeUsd && (
+              <div className="mt-3 flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+                <span>
+                  Risk (${calculations.effectiveRiskUsd.toFixed(2)}) exceeds
+                  your max risk per trade guardrail ($
+                  {maxRiskPerTradeUsd.toFixed(2)}).
+                </span>
+              </div>
+            )}
+        </section>
+
+        {/* Section 2: System Context (Required for manual entry) */}
+        <section className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5">
+          <h2 className="text-sm font-semibold text-zinc-100">
+            2. System Context *
+          </h2>
+
+          <div className="mt-4 grid gap-4 sm:grid-cols-3">
+            <div>
+              <label
+                htmlFor="trade-session"
+                className="mb-1.5 block text-xs font-medium text-zinc-400"
+              >
+                Session *
+              </label>
+              <select
+                id="trade-session"
+                required
+                value={session}
+                onChange={(e) =>
+                  setSession(e.target.value as TradingSession | "")
+                }
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+              >
+                <option value="" disabled>
+                  Select session...
+                </option>
+                {SESSIONS.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="trade-bias"
+                className="mb-1.5 block text-xs font-medium text-zinc-400"
+              >
+                4H Bias *
+              </label>
+              <select
+                id="trade-bias"
+                required
+                value={htfBias}
+                onChange={(e) => setHtfBias(e.target.value as HtfBias | "")}
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+              >
+                <option value="" disabled>
+                  Select 4H bias...
+                </option>
+                <option value="bullish">Bullish</option>
+                <option value="bearish">Bearish</option>
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="trade-entry-type"
+                className="mb-1.5 block text-xs font-medium text-zinc-400"
+              >
+                15M Entry Type *
+              </label>
+              <select
+                id="trade-entry-type"
+                required
+                value={entryType}
+                onChange={(e) =>
+                  setEntryType(e.target.value as EntryType | "")
+                }
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+              >
+                <option value="" disabled>
+                  Select entry type...
+                </option>
+                {ENTRY_TYPES.map((type) => (
+                  <option key={type} value={type}>
+                    {type}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {calculations.againstHtfBias && (
+            <div className="mt-3 flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+              <span>
+                You are logging a {direction.toUpperCase()} trade against your{" "}
+                {htfBias} 4H bias.
+              </span>
+            </div>
+          )}
+
+          <div className="mt-4 grid gap-3 sm:grid-cols-3">
+            <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2.5 text-xs text-zinc-200">
+              <input
+                type="checkbox"
+                checked={biasFlipRecent}
+                onChange={(e) => setBiasFlipRecent(e.target.checked)}
+                className="h-4 w-4 accent-emerald-500"
+              />
+              4H bias flipped within last 3 days
+            </label>
+
+            <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2.5 text-xs text-zinc-200">
+              <input
+                type="checkbox"
+                checked={zoneCorrect}
+                onChange={(e) => setZoneCorrect(e.target.checked)}
+                className="h-4 w-4 accent-emerald-500"
+              />
+              Zone in premium (sell) / discount (buy)
+            </label>
+
+            <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2.5 text-xs text-zinc-200">
+              <input
+                type="checkbox"
+                checked={liquidityTarget}
+                onChange={(e) => setLiquidityTarget(e.target.checked)}
+                className="h-4 w-4 accent-emerald-500"
+              />
+              TP placed at a liquidity zone
+            </label>
+          </div>
+        </section>
+
+        {/* Section 3: Trade Management */}
+        <section className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5">
+          <h2 className="text-sm font-semibold text-zinc-100">
+            3. Trade Management
+          </h2>
+          <div className="mt-4 grid gap-3 sm:grid-cols-3">
+            <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2.5 text-xs text-zinc-200">
+              <input
+                type="checkbox"
+                checked={beHit}
+                onChange={(e) => setBeHit(e.target.checked)}
+                className="h-4 w-4 accent-emerald-500"
+              />
+              Moved SL to breakeven (BE hit)
+            </label>
+
+            <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2.5 text-xs text-zinc-200">
+              <input
+                type="checkbox"
+                checked={partialTaken}
+                onChange={(e) => setPartialTaken(e.target.checked)}
+                className="h-4 w-4 accent-emerald-500"
+              />
+              Partial profit taken (~100 pips)
+            </label>
+
+            <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2.5 text-xs text-zinc-200">
+              <input
+                type="checkbox"
+                checked={reachedTpAfterExit}
+                onChange={(e) => setReachedTpAfterExit(e.target.checked)}
+                className="h-4 w-4 accent-emerald-500"
+              />
+              Price later reached TP anyway
+            </label>
+          </div>
+        </section>
+
+        {/* Section 4: Pre-Trade Checklist */}
+        <section className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-zinc-100">
+              4. Pre-Trade Checklist
+            </h2>
+            <span
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium ${
+                checklistPassed
+                  ? "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
+                  : "bg-zinc-800 text-zinc-400"
+              }`}
+            >
+              {checklistPassed && <CheckCircle2 className="h-3.5 w-3.5" />}
+              {checkedCount}/{CHECKLIST_FIELDS.length}{" "}
+              {checklistPassed ? "Passed" : "Checked"}
+            </span>
+          </div>
+
+          <div className="mt-4 grid gap-2.5 sm:grid-cols-2">
+            {CHECKLIST_FIELDS.map((item) => (
+              <label
+                key={item.key}
+                className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2.5 text-xs text-zinc-200"
+              >
+                <input
+                  type="checkbox"
+                  checked={Boolean(checklistItems[item.key])}
+                  onChange={() => toggleChecklistItem(item.key)}
+                  className="h-4 w-4 accent-emerald-500"
+                />
+                {item.label}
+              </label>
+            ))}
+          </div>
+
+          <label className="mt-4 flex cursor-pointer items-center gap-2.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2.5 text-xs font-medium text-zinc-100">
+            <input
+              type="checkbox"
+              checked={followedPlan}
+              onChange={(e) => setFollowedPlan(e.target.checked)}
+              className="h-4 w-4 accent-emerald-500"
+            />
+            I followed my trading plan on this trade
+          </label>
+        </section>
+
+        {/* Section 5: Notes */}
+        <section className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5">
+          <h2 className="text-sm font-semibold text-zinc-100">5. Notes</h2>
+          <p className="mt-0.5 text-xs text-zinc-500">
+            Screenshots (Phase 3) and psychology quick-tags (Phase 6) will plug
+            in right below this section.
+          </p>
+          <textarea
+            rows={3}
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            placeholder="Setup observations, market structure notes, execution thoughts..."
+            className="mt-3 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
+          />
+        </section>
+
+        <div className="flex flex-wrap items-center justify-end gap-3">
+          <button
+            type="submit"
+            disabled={saving}
+            className="inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-5 py-2.5 text-sm font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-60"
+          >
+            {saving ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Save className="h-4 w-4" />
+            )}
+            {mode === "create" ? "Save Trade" : "Update Trade"}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
