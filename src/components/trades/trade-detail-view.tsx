@@ -16,11 +16,15 @@ import {
 import type { TradeRow, AccountRow, PipSizeMap } from "@/types/database";
 import { createClient } from "@/lib/supabase/client";
 import { getPipSize } from "@/lib/trading/calculations";
+import { deleteAllScreenshotsForTrade } from "@/lib/screenshots/storage";
+import { ScreenshotGallery } from "@/components/screenshots/screenshot-gallery";
+import { ScreenshotUploader } from "@/components/screenshots/screenshot-uploader";
 
 type TradeDetailViewProps = {
   trade: TradeRow;
   account: AccountRow | null;
   pipSizeMap: PipSizeMap;
+  userId: string;
 };
 
 function formatDT(iso: string | null | undefined): string {
@@ -76,10 +80,11 @@ function Tag({
   );
 }
 
-export function TradeDetailView({ trade, account, pipSizeMap }: TradeDetailViewProps) {
+export function TradeDetailView({ trade, account, pipSizeMap, userId }: TradeDetailViewProps) {
   const router = useRouter();
   const [deleting, setDeleting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [galleryKey, setGalleryKey] = useState(0);
   const [, startTransition] = useTransition();
 
   const pipSize = getPipSize(trade.symbol, pipSizeMap);
@@ -90,7 +95,7 @@ export function TradeDetailView({ trade, account, pipSizeMap }: TradeDetailViewP
   async function handleDelete() {
     if (
       !window.confirm(
-        "Delete this trade permanently? This cannot be undone. Any uploaded screenshots should be deleted first (Phase 3 will automate this)."
+        "Delete this trade and all its screenshots permanently? This cannot be undone."
       )
     ) {
       return;
@@ -99,6 +104,15 @@ export function TradeDetailView({ trade, account, pipSizeMap }: TradeDetailViewP
     setErrorMessage(null);
     try {
       const supabase = createClient();
+
+      // 1. Delete screenshots from storage and DB first
+      const screenshotError = await deleteAllScreenshotsForTrade(supabase, trade.id);
+      if (screenshotError) {
+        setErrorMessage(`Screenshot cleanup failed: ${screenshotError}`);
+        return;
+      }
+
+      // 2. Delete the trade row
       const { error } = await supabase.from("trades").delete().eq("id", trade.id);
       if (error) {
         setErrorMessage(error.message);
@@ -469,19 +483,31 @@ export function TradeDetailView({ trade, account, pipSizeMap }: TradeDetailViewP
         </div>
       )}
 
-      {/* Screenshots placeholder */}
-      <div className="rounded-xl border border-dashed border-zinc-800 bg-zinc-900/30 p-6 text-center">
-        <p className="text-sm text-zinc-500">
-          Screenshot gallery (4H bias, 15M structure, Entry, Exit) will appear
-          here in <span className="text-zinc-300">Phase 3</span>.
-        </p>
-        <Link
-          href={`/trades/${trade.id}/edit`}
-          className="mt-3 inline-flex items-center gap-1.5 text-xs text-emerald-400 hover:text-emerald-300"
-        >
-          <Edit3 className="h-3.5 w-3.5" />
-          Edit this trade to add psychology tags, lesson learned, etc.
-        </Link>
+      {/* Screenshots */}
+      <div className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5">
+        <h2 className="mb-4 text-sm font-semibold text-zinc-200">Screenshots</h2>
+
+        {/* Gallery */}
+        <ScreenshotGallery
+          tradeId={trade.id}
+          refreshKey={galleryKey}
+          onDeleted={() => setGalleryKey((k) => k + 1)}
+        />
+
+        {/* Upload section */}
+        <div className="mt-6 border-t border-zinc-800 pt-5">
+          <p className="mb-3 text-xs font-semibold uppercase tracking-wider text-zinc-500">
+            Add screenshots
+          </p>
+          {userId ? (
+            <ScreenshotUploader
+              tradeId={trade.id}
+              userId={userId}
+              onUploaded={() => setGalleryKey((k) => k + 1)}
+            />
+          ) : (
+            <p className="text-sm text-zinc-500">Loading…</p>
+          )}        </div>
       </div>
     </div>
   );

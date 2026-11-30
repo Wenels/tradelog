@@ -54,6 +54,7 @@ export default async function TradeDetailPage({ params }: TradeDetailPageProps) 
       trade={trade}
       account={account ?? null}
       pipSizeMap={settings?.pip_size_per_symbol ?? DEFAULT_PIP_SIZES}
+      userId={user?.id ?? ""}
     />
   );
 }

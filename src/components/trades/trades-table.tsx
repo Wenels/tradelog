@@ -23,6 +23,7 @@ type TradesTableProps = {
   trades: TradeRow[];
   accounts: AccountRow[];
   activeAccountId: string | null;
+  thumbnailMap?: Record<string, string>;
 };
 
 type SortButtonProps = {
@@ -118,7 +119,7 @@ function EntryTypePill({ type }: { type: EntryType | null | undefined }) {
   );
 }
 
-export function TradesTable({ trades, accounts, activeAccountId }: TradesTableProps) {
+export function TradesTable({ trades, accounts, activeAccountId, thumbnailMap = {} }: TradesTableProps) {
   const router = useRouter();
   const [search, setSearch] = useState("");
   const [filterAccount, setFilterAccount] = useState<string>(activeAccountId ?? "all");
@@ -428,6 +429,7 @@ export function TradesTable({ trades, accounts, activeAccountId }: TradesTablePr
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-zinc-800 bg-zinc-900/80 text-xs text-zinc-500">
+                <th className="w-12 px-2 py-3" aria-label="Thumbnail" />
                 <th className="px-4 py-3 text-left font-medium">
                   <SortButton field="open_time" label="Date" activeField={sortField} onToggle={toggleSort} />
                 </th>
@@ -468,6 +470,19 @@ export function TradesTable({ trades, accounts, activeAccountId }: TradesTablePr
                       hasUntagged ? "bg-amber-500/5" : ""
                     }`}
                   >
+                    {/* Entry thumbnail */}
+                    <td className="w-12 px-2 py-2">
+                      {thumbnailMap[trade.id] ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={thumbnailMap[trade.id]}
+                          alt="Entry screenshot"
+                          className="h-8 w-12 rounded object-cover opacity-80 group-hover:opacity-100"
+                        />
+                      ) : (
+                        <div className="h-8 w-12 rounded bg-zinc-800/60" />
+                      )}
+                    </td>
                     <td className="px-4 py-3">
                       <div className="text-xs font-medium text-zinc-200">
                         {formatDate(trade.open_time)}
