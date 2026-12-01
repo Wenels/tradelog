@@ -18,6 +18,7 @@ import {
   buildDashboardBreakdowns,
   buildEquityCurve,
   calculateAccountBalance,
+  DASHBOARD_TRADE_SELECT_COLS,
   filterDashboardTrades,
   formatDateKeyInTimezone,
   getDateRangeDateKeys,
@@ -32,9 +33,6 @@ import { StatsCards } from "./stats-cards";
 import { EquityCurveChart } from "./equity-curve-chart";
 import { PnlCalendar } from "./pnl-calendar";
 import { BreakdownCharts } from "./breakdown-charts";
-
-const TRADE_SELECT_COLS =
-  "id, symbol, direction, open_time, close_time, pnl_usd, risk_usd, r_multiple, session, entry_type, is_sample";
 
 type DashboardClientProps = {
   userId: string;
@@ -109,7 +107,7 @@ export function DashboardClient({
 
         let query = supabase
           .from("trades")
-          .select(TRADE_SELECT_COLS)
+          .select(DASHBOARD_TRADE_SELECT_COLS)
           .eq("account_id", activeAccount.id)
           .not("close_time", "is", null)
           .not("pnl_usd", "is", null)

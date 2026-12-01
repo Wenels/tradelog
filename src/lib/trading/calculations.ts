@@ -607,6 +607,12 @@ export function summarizePortfolio(
 export const DEFAULT_APP_TIMEZONE = "Africa/Nairobi";
 export const DEFAULT_BREAKEVEN_USD = 0.5;
 
+export const DASHBOARD_TRADE_SELECT_COLS =
+  "id, symbol, direction, open_time, close_time, pnl_usd, risk_usd, r_multiple, session, entry_type, is_sample";
+
+export const ANALYTICS_TRADE_SELECT_COLS =
+  "id, symbol, direction, open_time, close_time, pnl_usd, risk_usd, r_multiple, sl_pips, tp_pips, session, htf_bias, bias_flip_recent, entry_type, zone_correct, liquidity_target, be_hit, partial_taken, reached_tp_after_exit, checklist_passed, followed_plan, is_sample";
+
 export type DateRangePreset =
   | "this_week"
   | "this_month"

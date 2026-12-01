@@ -6,13 +6,11 @@ import {
 } from "@/lib/supabase/ensure-user-settings";
 import { resolveActiveAccount } from "@/lib/accounts/active-account";
 import {
+  ANALYTICS_TRADE_SELECT_COLS,
   resolveTimezone,
   type AnalyticsTradeInput,
 } from "@/lib/trading/calculations";
-import {
-  ANALYTICS_SELECT_COLS,
-  AnalyticsClient,
-} from "@/components/analytics/analytics-client";
+import { AnalyticsClient } from "@/components/analytics/analytics-client";
 
 export default async function AnalyticsPage() {
   const supabase = await createClient();
@@ -47,7 +45,7 @@ export default async function AnalyticsPage() {
   if (activeAccount) {
     const { data, error } = await supabase
       .from("trades")
-      .select(ANALYTICS_SELECT_COLS)
+      .select(ANALYTICS_TRADE_SELECT_COLS)
       .eq("account_id", activeAccount.id)
       .not("close_time", "is", null)
       .not("pnl_usd", "is", null)

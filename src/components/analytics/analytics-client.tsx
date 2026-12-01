@@ -14,6 +14,7 @@ import {
 import type { AccountRow } from "@/types/database";
 import { createClient } from "@/lib/supabase/client";
 import {
+  ANALYTICS_TRADE_SELECT_COLS,
   analyzeBreakevenCost,
   analyzePlannedVsAchievedRR,
   analyzeStreaks,
@@ -29,9 +30,6 @@ import { GroupPerformanceTable } from "./group-performance-section";
 import { RRAndBeSection } from "./rr-and-be-section";
 import { TimeHeatmapSection } from "./time-heatmap-section";
 import { StreaksSection } from "./streaks-section";
-
-export const ANALYTICS_SELECT_COLS =
-  "id, symbol, direction, open_time, close_time, pnl_usd, risk_usd, r_multiple, sl_pips, tp_pips, session, htf_bias, bias_flip_recent, entry_type, zone_correct, liquidity_target, be_hit, partial_taken, reached_tp_after_exit, checklist_passed, followed_plan, is_sample";
 
 type AnalyticsClientProps = {
   activeAccount: AccountRow | null;
@@ -88,7 +86,7 @@ export function AnalyticsClient({
 
       let query = supabase
         .from("trades")
-        .select(ANALYTICS_SELECT_COLS)
+        .select(ANALYTICS_TRADE_SELECT_COLS)
         .eq("account_id", activeAccount.id)
         .not("close_time", "is", null)
         .not("pnl_usd", "is", null)
