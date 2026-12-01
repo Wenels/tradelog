@@ -11,6 +11,7 @@ import {
   buildMonthCalendarGrid,
   buildTimeHeatmap,
   calculateAccountBalance,
+  calculateGrossPnlUsd,
   calculateMaxDrawdown,
   calculatePips,
   calculatePlannedRR,
@@ -188,6 +189,36 @@ describe("R-multiple and portfolio metrics", () => {
     assert.equal(calculateRMultiple(50, 0), null);
     assert.equal(calculateRiskPercent(25, 2500), 1);
     assert.equal(calculatePlannedRR(50, 200), 4);
+    assert.equal(
+      calculateGrossPnlUsd({
+        symbol: "XAUUSD",
+        direction: "sell",
+        lotSize: 0.02,
+        entryPrice: 3650.105,
+        exitPrice: 3662.21,
+      }),
+      -24.21
+    );
+    assert.equal(
+      calculateGrossPnlUsd({
+        symbol: "XAUUSD",
+        direction: "buy",
+        lotSize: 0.02,
+        entryPrice: 2650,
+        exitPrice: 2670,
+      }),
+      40
+    );
+    assert.equal(
+      calculateGrossPnlUsd({
+        symbol: "GBPAUD",
+        direction: "buy",
+        lotSize: 0.05,
+        entryPrice: 1.94,
+        exitPrice: 1.95,
+      }),
+      null
+    );
   });
 
   it("summarizes account balance, profit factor, expectancy, drawdown, and streaks", () => {

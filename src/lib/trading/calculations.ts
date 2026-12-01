@@ -219,6 +219,44 @@ export function calculateRiskUsdFromLot(params: {
   return roundTo(lotSize * slPips * pipSize * contractSize, 2);
 }
 
+/**
+ * Estimates gross USD P&L from entry, exit, direction, and lot size for USD-quoted
+ * instruments (e.g. XAUUSD, EURUSD, GBPUSD). Returns null for non-USD quote pairs
+ * like GBPAUD where conversion depends on the live cross rate.
+ */
+export function calculateGrossPnlUsd(params: {
+  symbol: string;
+  direction: "buy" | "sell";
+  lotSize: number | null | undefined;
+  entryPrice: number | null | undefined;
+  exitPrice: number | null | undefined;
+  contractSizeOverride?: number;
+}): number | null {
+  const { symbol, direction, lotSize, entryPrice, exitPrice, contractSizeOverride } =
+    params;
+  const normalized = normalizeSymbol(symbol);
+  if (!normalized.endsWith("USD") && normalized !== "GOLD" && normalized !== "SILVER") {
+    return null;
+  }
+  if (
+    lotSize == null ||
+    entryPrice == null ||
+    exitPrice == null ||
+    !Number.isFinite(lotSize) ||
+    !Number.isFinite(entryPrice) ||
+    !Number.isFinite(exitPrice) ||
+    lotSize <= 0 ||
+    entryPrice <= 0 ||
+    exitPrice <= 0
+  ) {
+    return null;
+  }
+  const contractSize = contractSizeOverride ?? getContractSize(normalized);
+  const priceDiff =
+    direction === "buy" ? exitPrice - entryPrice : entryPrice - exitPrice;
+  return roundTo(priceDiff * lotSize * contractSize, 2);
+}
+
 export function calculateRMultiple(
   pnlUsd: number | null | undefined,
   riskUsd: number | null | undefined

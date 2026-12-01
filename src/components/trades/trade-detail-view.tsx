@@ -255,7 +255,7 @@ export function TradeDetailView({ trade, account, pipSizeMap, userId }: TradeDet
             }`}
           >
             {trade.pnl_usd != null
-              ? `${trade.pnl_usd > 0 ? "+" : ""}$${Math.abs(trade.pnl_usd).toFixed(2)}`
+              ? `${trade.pnl_usd > 0 ? "+" : trade.pnl_usd < 0 ? "-" : ""}$${Math.abs(trade.pnl_usd).toFixed(2)}`
               : "—"}
           </p>
         </div>

@@ -91,7 +91,7 @@ function PnlBadge({ value }: { value: number | null | undefined }) {
   const cls = value > 0 ? "text-emerald-400" : value < 0 ? "text-rose-400" : "text-zinc-300";
   return (
     <span className={`font-mono text-xs font-semibold ${cls}`}>
-      {value > 0 ? "+" : ""}${Math.abs(value).toFixed(2)}
+      {value > 0 ? "+" : value < 0 ? "-" : ""}${Math.abs(value).toFixed(2)}
     </span>
   );
 }
