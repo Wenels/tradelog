@@ -1,16 +1,20 @@
-import { PhasePlaceholder } from "@/components/ui/phase-placeholder";
+import { createClient } from "@/lib/supabase/server";
+import { ensureUserSettings } from "@/lib/supabase/ensure-user-settings";
+import { SettingsForm } from "@/components/settings/settings-form";
 
-export default function SettingsPage() {
+export default async function SettingsPage() {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) {
+    return null;
+  }
+
+  const settings = await ensureUserSettings(supabase, user.id);
+
   return (
-    <PhasePlaceholder
-      title="Settings, Import & Export"
-      phase="Phase 8"
-      description="Configure symbol pip sizes, risk guardrails, custom mistake tags, Exness CSV import, and backups."
-      plannedFeatures={[
-        "Editable pip size per symbol (XAUUSD = 0.1, EURUSD = 0.0001, GBPAUD = 0.0001)",
-        "Max risk per trade, max daily loss, max trades per day, and custom mistake tags",
-        "Exness CSV import (with duplicate prevention), full CSV backup export, and 1 GB storage usage indicator",
-      ]}
-    />
+    <SettingsForm userId={user.id} initialSettings={settings} />
   );
 }

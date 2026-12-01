@@ -1,6 +1,9 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database, UserSettingsRow } from "@/types/database";
 
+export const DEFAULT_TIMEZONE = "Africa/Nairobi";
+export const DEFAULT_BREAKEVEN_THRESHOLD_USD = 0.5;
+
 export const DEFAULT_PIP_SIZES: Record<string, number> = {
   XAUUSD: 0.1,
   EURUSD: 0.0001,
@@ -51,6 +54,8 @@ export async function ensureUserSettings(
         max_risk_per_trade_usd: 50,
         max_daily_loss_usd: 100,
         max_trades_per_day: 3,
+        timezone: DEFAULT_TIMEZONE,
+        breakeven_threshold_usd: DEFAULT_BREAKEVEN_THRESHOLD_USD,
         pip_size_per_symbol: DEFAULT_PIP_SIZES,
         custom_mistake_tags: DEFAULT_MISTAKE_TAGS,
       },
