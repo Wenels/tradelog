@@ -120,6 +120,9 @@ create table if not exists public.trades (
 
 create index if not exists trades_user_open_time_idx on public.trades (user_id, open_time desc);
 create index if not exists trades_user_account_open_idx on public.trades (user_id, account_id, open_time desc);
+create index if not exists trades_user_account_close_idx
+  on public.trades (user_id, account_id, close_time desc)
+  where close_time is not null;
 create index if not exists trades_user_symbol_idx on public.trades (user_id, symbol);
 create index if not exists trades_user_entry_type_idx on public.trades (user_id, entry_type);
 create index if not exists trades_user_session_idx on public.trades (user_id, session);
@@ -416,6 +419,8 @@ create table if not exists public.user_settings (
   max_risk_per_trade_usd numeric(14, 2) not null default 50,
   max_daily_loss_usd numeric(14, 2) not null default 100,
   max_trades_per_day integer not null default 3 check (max_trades_per_day > 0),
+  timezone text not null default 'Africa/Nairobi' check (char_length(trim(timezone)) > 0),
+  breakeven_threshold_usd numeric(10, 2) not null default 0.50 check (breakeven_threshold_usd >= 0),
   pip_size_per_symbol jsonb not null default '{"XAUUSD": 0.1, "EURUSD": 0.0001, "GBPAUD": 0.0001}'::jsonb,
   custom_mistake_tags text[] not null default array[
     'early entry',

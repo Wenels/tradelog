@@ -297,6 +297,8 @@ export type UserSettingsRow = {
   max_risk_per_trade_usd: number;
   max_daily_loss_usd: number;
   max_trades_per_day: number;
+  timezone: string;
+  breakeven_threshold_usd: number;
   pip_size_per_symbol: PipSizeMap;
   custom_mistake_tags: string[];
   created_at: string;
@@ -308,6 +310,8 @@ export type UserSettingsInsert = {
   max_risk_per_trade_usd?: number;
   max_daily_loss_usd?: number;
   max_trades_per_day?: number;
+  timezone?: string;
+  breakeven_threshold_usd?: number;
   pip_size_per_symbol?: PipSizeMap;
   custom_mistake_tags?: string[];
   created_at?: string;
