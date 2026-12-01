@@ -6,13 +6,11 @@ import {
 } from "@/lib/supabase/ensure-user-settings";
 import { resolveActiveAccount } from "@/lib/accounts/active-account";
 import {
+  DASHBOARD_TRADE_SELECT_COLS,
   resolveTimezone,
   type DashboardTradeInput,
 } from "@/lib/trading/calculations";
 import { DashboardClient } from "@/components/dashboard/dashboard-client";
-
-const TRADE_SELECT_COLS =
-  "id, symbol, direction, open_time, close_time, pnl_usd, risk_usd, r_multiple, session, entry_type, is_sample";
 
 export default async function DashboardPage() {
   const supabase = await createClient();
@@ -49,7 +47,7 @@ export default async function DashboardPage() {
   if (activeAccount) {
     const { data: tradesData, error: tradesErr } = await supabase
       .from("trades")
-      .select(TRADE_SELECT_COLS)
+      .select(DASHBOARD_TRADE_SELECT_COLS)
       .eq("account_id", activeAccount.id)
       .not("close_time", "is", null)
       .not("pnl_usd", "is", null)

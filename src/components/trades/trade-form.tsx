@@ -25,6 +25,7 @@ import type {
 import type { AccountWithBalance } from "@/lib/accounts/account-balances";
 import { createClient } from "@/lib/supabase/client";
 import {
+  calculateGrossPnlUsd,
   calculatePlannedRR,
   calculateRiskPercent,
   calculateRiskUsdFromLot,
@@ -158,6 +159,9 @@ export function TradeForm({
   const [pnlUsdInput, setPnlUsdInput] = useState<string>(
     initialTrade?.pnl_usd != null ? String(initialTrade.pnl_usd) : ""
   );
+  const [pnlManuallyEdited, setPnlManuallyEdited] = useState<boolean>(
+    initialTrade?.pnl_usd != null
+  );
 
   const [overrideRiskUsd, setOverrideRiskUsd] = useState<boolean>(false);
   const [customRiskUsdInput, setCustomRiskUsdInput] = useState<string>(
@@ -223,9 +227,23 @@ export function TradeForm({
     const lot = parseOptionalNumber(lotSizeInput);
     const pnl = parseOptionalNumber(pnlUsdInput);
 
+    const exit = parseOptionalNumber(exitPriceInput);
+
     const slPips = calculateSlPips(entry, sl, pipSize);
     const tpPips = calculateTpPips(entry, tp, pipSize);
     const plannedRR = calculatePlannedRR(slPips, tpPips);
+    const estimatedPnlUsd = calculateGrossPnlUsd({
+      symbol,
+      direction,
+      lotSize: lot,
+      entryPrice: entry,
+      exitPrice: exit,
+    });
+
+    const pnlMismatchWarning =
+      pnl != null &&
+      estimatedPnlUsd != null &&
+      Math.abs(pnl - estimatedPnlUsd) > Math.max(5, Math.abs(estimatedPnlUsd) * 0.25);
 
     const autoRiskUsd =
       lot != null && lot > 0 && slPips != null && slPips > 0
@@ -260,6 +278,8 @@ export function TradeForm({
       slPips,
       tpPips,
       plannedRR,
+      estimatedPnlUsd,
+      pnlMismatchWarning,
       autoRiskUsd,
       effectiveRiskUsd,
       actualRiskPercent,
@@ -271,6 +291,7 @@ export function TradeForm({
     entryPriceInput,
     stopLossInput,
     takeProfitInput,
+    exitPriceInput,
     lotSizeInput,
     pnlUsdInput,
     pipSize,
@@ -286,6 +307,24 @@ export function TradeForm({
     (f) => Boolean(checklistItems[f.key])
   ).length;
   const checklistPassed = checkedCount === CHECKLIST_FIELDS.length;
+
+  function syncAutoPnl(overrides: {
+    symbol?: string;
+    direction?: Direction;
+    lotSizeInput?: string;
+    entryPriceInput?: string;
+    exitPriceInput?: string;
+  }) {
+    if (pnlManuallyEdited) return;
+    const est = calculateGrossPnlUsd({
+      symbol: overrides.symbol ?? symbol,
+      direction: overrides.direction ?? direction,
+      lotSize: parseOptionalNumber(overrides.lotSizeInput ?? lotSizeInput),
+      entryPrice: parseOptionalNumber(overrides.entryPriceInput ?? entryPriceInput),
+      exitPrice: parseOptionalNumber(overrides.exitPriceInput ?? exitPriceInput),
+    });
+    setPnlUsdInput(est != null ? String(est) : "");
+  }
 
   function toggleChecklistItem(key: keyof ChecklistItems) {
     setChecklistItems((prev) => ({
@@ -590,7 +629,10 @@ export function TradeForm({
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  onClick={() => setDirection("buy")}
+                  onClick={() => {
+                    setDirection("buy");
+                    syncAutoPnl({ direction: "buy" });
+                  }}
                   className={`rounded-lg border py-2 text-sm font-semibold transition ${
                     direction === "buy"
                       ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-300"
@@ -601,7 +643,10 @@ export function TradeForm({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setDirection("sell")}
+                  onClick={() => {
+                    setDirection("sell");
+                    syncAutoPnl({ direction: "sell" });
+                  }}
                   className={`rounded-lg border py-2 text-sm font-semibold transition ${
                     direction === "sell"
                       ? "border-rose-500/60 bg-rose-500/15 text-rose-300"
@@ -627,7 +672,11 @@ export function TradeForm({
                 min="0.01"
                 required
                 value={lotSizeInput}
-                onChange={(e) => setLotSizeInput(e.target.value)}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setLotSizeInput(next);
+                  syncAutoPnl({ lotSizeInput: next });
+                }}
                 className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-sm text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
               />
             </div>
@@ -645,7 +694,11 @@ export function TradeForm({
                 step="any"
                 required
                 value={entryPriceInput}
-                onChange={(e) => setEntryPriceInput(e.target.value)}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setEntryPriceInput(next);
+                  syncAutoPnl({ entryPriceInput: next });
+                }}
                 placeholder="2650.00"
                 className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
               />
@@ -700,7 +753,11 @@ export function TradeForm({
                 type="number"
                 step="any"
                 value={exitPriceInput}
-                onChange={(e) => setExitPriceInput(e.target.value)}
+                onChange={(e) => {
+                  const nextExit = e.target.value;
+                  setExitPriceInput(nextExit);
+                  syncAutoPnl({ exitPriceInput: nextExit });
+                }}
                 placeholder="Leave blank if open"
                 className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
               />
@@ -740,21 +797,58 @@ export function TradeForm({
             </div>
 
             <div>
-              <label
-                htmlFor="trade-pnl"
-                className="mb-1.5 block text-xs font-medium text-zinc-400"
-              >
-                Net P&amp;L ($ incl. swap/comm)
-              </label>
+              <div className="mb-1.5 flex items-center justify-between text-xs font-medium text-zinc-400">
+                <label htmlFor="trade-pnl">
+                  Net P&amp;L ($ incl. swap/comm)
+                </label>
+                {calculations.estimatedPnlUsd != null && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPnlUsdInput(String(calculations.estimatedPnlUsd));
+                      setPnlManuallyEdited(false);
+                    }}
+                    className="font-mono text-emerald-400 hover:text-emerald-300"
+                  >
+                    Use{" "}
+                    {calculations.estimatedPnlUsd > 0
+                      ? "+"
+                      : calculations.estimatedPnlUsd < 0
+                      ? "-"
+                      : ""}
+                    ${Math.abs(calculations.estimatedPnlUsd).toFixed(2)}
+                  </button>
+                )}
+              </div>
               <input
                 id="trade-pnl"
                 type="number"
                 step="0.01"
                 value={pnlUsdInput}
-                onChange={(e) => setPnlUsdInput(e.target.value)}
+                onChange={(e) => {
+                  setPnlUsdInput(e.target.value);
+                  setPnlManuallyEdited(e.target.value.trim().length > 0);
+                }}
                 placeholder="Leave blank if open"
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
+                className={`w-full rounded-lg border bg-zinc-950 px-3 py-2 font-mono text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none ${
+                  calculations.pnlMismatchWarning
+                    ? "border-amber-500/60 focus:border-amber-400"
+                    : "border-zinc-800 focus:border-emerald-500/60"
+                }`}
               />
+              {calculations.pnlMismatchWarning &&
+                calculations.estimatedPnlUsd != null && (
+                  <p className="mt-1 text-[11px] text-amber-300">
+                    Exit price estimates{" "}
+                    {calculations.estimatedPnlUsd > 0
+                      ? "+"
+                      : calculations.estimatedPnlUsd < 0
+                      ? "-"
+                      : ""}
+                    ${Math.abs(calculations.estimatedPnlUsd).toFixed(2)} gross (differs
+                    from ${pnlUsdInput}). Click &ldquo;Use&rdquo; above if that was a typo.
+                  </p>
+                )}
             </div>
 
             <div>

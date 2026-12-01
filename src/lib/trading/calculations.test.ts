@@ -1,11 +1,17 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  analyzeBreakevenCost,
+  analyzePlannedVsAchievedRR,
+  analyzeStreaks,
   buildDailyPnlMap,
   buildDashboardBreakdowns,
+  buildEdgeAnalytics,
   buildEquityCurve,
   buildMonthCalendarGrid,
+  buildTimeHeatmap,
   calculateAccountBalance,
+  calculateGrossPnlUsd,
   calculateMaxDrawdown,
   calculatePips,
   calculatePlannedRR,
@@ -25,6 +31,8 @@ import {
   isValidIanaTimezone,
   summarizeDashboardStats,
   summarizePortfolio,
+  type AnalyticsTradeInput,
+  type ClosedAnalyticsTrade,
   type ClosedDashboardTrade,
   type DashboardTradeInput,
 } from "./calculations.ts";
@@ -181,6 +189,36 @@ describe("R-multiple and portfolio metrics", () => {
     assert.equal(calculateRMultiple(50, 0), null);
     assert.equal(calculateRiskPercent(25, 2500), 1);
     assert.equal(calculatePlannedRR(50, 200), 4);
+    assert.equal(
+      calculateGrossPnlUsd({
+        symbol: "XAUUSD",
+        direction: "sell",
+        lotSize: 0.02,
+        entryPrice: 3650.105,
+        exitPrice: 3662.21,
+      }),
+      -24.21
+    );
+    assert.equal(
+      calculateGrossPnlUsd({
+        symbol: "XAUUSD",
+        direction: "buy",
+        lotSize: 0.02,
+        entryPrice: 2650,
+        exitPrice: 2670,
+      }),
+      40
+    );
+    assert.equal(
+      calculateGrossPnlUsd({
+        symbol: "GBPAUD",
+        direction: "buy",
+        lotSize: 0.05,
+        entryPrice: 1.94,
+        exitPrice: 1.95,
+      }),
+      null
+    );
   });
 
   it("summarizes account balance, profit factor, expectancy, drawdown, and streaks", () => {
@@ -474,5 +512,212 @@ describe("Phase 4: Dashboard stats edge cases", () => {
       breakdowns.pnlByEntryType.find((x) => x.entryType === "Untagged")?.netPnlUsd,
       -50
     );
+  });
+});
+
+function makeAnalyticsTrade(
+  overrides: Partial<AnalyticsTradeInput> & { id: string }
+): ClosedAnalyticsTrade {
+  return {
+    symbol: "XAUUSD",
+    direction: "buy",
+    open_time: "2026-11-10T08:00:00Z",
+    close_time: "2026-11-10T10:00:00Z",
+    pnl_usd: 100,
+    risk_usd: 50,
+    r_multiple: 2,
+    sl_pips: 50,
+    tp_pips: 200,
+    session: "London",
+    htf_bias: "bullish",
+    bias_flip_recent: false,
+    entry_type: "FVG",
+    zone_correct: true,
+    liquidity_target: true,
+    be_hit: false,
+    partial_taken: false,
+    reached_tp_after_exit: false,
+    checklist_passed: true,
+    followed_plan: true,
+    is_sample: false,
+    ...overrides,
+  } as ClosedAnalyticsTrade;
+}
+
+describe("Phase 5: System edge analytics", () => {
+  it("groups null fields under Untagged and compares bias flip and plan adherence", () => {
+    const trades: ClosedAnalyticsTrade[] = [
+      makeAnalyticsTrade({
+        id: "a1",
+        entry_type: "FVG",
+        session: "London",
+        htf_bias: "bullish",
+        bias_flip_recent: false,
+        followed_plan: true,
+        pnl_usd: 150,
+        risk_usd: 50,
+        r_multiple: 3,
+      }),
+      makeAnalyticsTrade({
+        id: "a2",
+        entry_type: null,
+        session: null,
+        htf_bias: null,
+        bias_flip_recent: true,
+        followed_plan: false,
+        checklist_passed: false,
+        direction: "sell",
+        pnl_usd: -50,
+        risk_usd: 50,
+        r_multiple: -1,
+      }),
+    ];
+
+    const edge = buildEdgeAnalytics(trades, 0.5);
+    assert.equal(edge.untaggedCount, 1);
+
+    const fvg = edge.byEntryType.find((g) => g.key === "FVG");
+    const untaggedSetup = edge.byEntryType.find((g) => g.key === "Untagged");
+    assert.equal(fvg?.averageR, 3);
+    assert.equal(fvg?.winRatePercent, 100);
+    assert.equal(untaggedSetup?.averageR, -1);
+    assert.equal(untaggedSetup?.winRatePercent, 0);
+
+    const untaggedSession = edge.bySession.find((g) => g.key === "Untagged");
+    assert.equal(untaggedSession?.count, 1);
+
+    const untaggedBias = edge.byHtfBias.find((g) => g.key === "Untagged");
+    assert.equal(untaggedBias?.count, 1);
+
+    const flipYes = edge.byBiasFlip.find((g) => g.key === "Recent 4H Flip (<=3d)");
+    const flipNo = edge.byBiasFlip.find((g) => g.key === "Established 4H Trend");
+    assert.equal(flipYes?.netPnlUsd, -50);
+    assert.equal(flipNo?.netPnlUsd, 150);
+
+    const followed = edge.byFollowedPlan.find((g) => g.key === "Followed Plan");
+    const broke = edge.byFollowedPlan.find((g) => g.key === "Broke Plan");
+    assert.equal(followed?.averageR, 3);
+    assert.equal(broke?.averageR, -1);
+  });
+
+  it("compares planned R:R vs achieved R and computes BE cost tracker", () => {
+    const trades: ClosedAnalyticsTrade[] = [
+      // Planned 4.00R (200/50), achieved 3.00R
+      makeAnalyticsTrade({
+        id: "r1",
+        close_time: "2026-11-11T10:00:00Z",
+        sl_pips: 50,
+        tp_pips: 200,
+        risk_usd: 50,
+        pnl_usd: 150,
+        r_multiple: 3,
+      }),
+      // BE hit ($0) when TP was 4.00R ($200) and price later reached TP
+      makeAnalyticsTrade({
+        id: "r2",
+        close_time: "2026-11-12T10:00:00Z",
+        sl_pips: 50,
+        tp_pips: 200,
+        risk_usd: 50,
+        pnl_usd: 0,
+        r_multiple: 0,
+        be_hit: true,
+        reached_tp_after_exit: true,
+      }),
+      // BE hit where price did NOT reach TP afterwards
+      makeAnalyticsTrade({
+        id: "r3",
+        close_time: "2026-11-13T10:00:00Z",
+        sl_pips: 50,
+        tp_pips: 200,
+        risk_usd: 50,
+        pnl_usd: 0,
+        r_multiple: 0,
+        be_hit: true,
+        reached_tp_after_exit: false,
+      }),
+    ];
+
+    const rr = analyzePlannedVsAchievedRR(trades, "Africa/Nairobi");
+    assert.equal(rr.count, 3);
+    assert.equal(rr.avgPlannedRR, 4);
+    assert.equal(rr.avgAchievedR, 1);
+    assert.equal(rr.avgDiffR, -3);
+    assert.equal(rr.capturePercent, 25);
+
+    const be = analyzeBreakevenCost(trades, "Africa/Nairobi");
+    assert.equal(be.totalBeHitCount, 2);
+    assert.equal(be.reachedTpCount, 1);
+    assert.equal(be.didNotReachTpCount, 1);
+    assert.equal(be.reachedTpRatePercent, 50);
+    assert.equal(be.actualNetPnlUsd, 0);
+    assert.equal(be.estimatedFullTpPnlUsd, 200);
+    assert.equal(be.missedPnlUsd, 200);
+    assert.equal(be.missedR, 4);
+  });
+
+  it("builds timezone-aware day/hour heatmap and streak distributions cleanly", () => {
+    const trades: ClosedAnalyticsTrade[] = [
+      // 2026-11-01T22:00:00Z = Mon 2026-11-02 01:00 in Africa/Nairobi (UTC+3)
+      makeAnalyticsTrade({
+        id: "h1",
+        open_time: "2026-11-01T22:00:00Z",
+        close_time: "2026-11-02T01:00:00Z",
+        pnl_usd: 100,
+        risk_usd: 50,
+        r_multiple: 2,
+      }),
+      makeAnalyticsTrade({
+        id: "h2",
+        open_time: "2026-11-02T06:00:00Z", // Mon 09:00 EAT
+        close_time: "2026-11-02T08:00:00Z",
+        pnl_usd: 50,
+        risk_usd: 50,
+        r_multiple: 1,
+      }),
+      makeAnalyticsTrade({
+        id: "h3",
+        open_time: "2026-11-03T06:00:00Z", // Tue 09:00 EAT
+        close_time: "2026-11-03T08:00:00Z",
+        pnl_usd: -50,
+        risk_usd: 50,
+        r_multiple: -1,
+      }),
+      makeAnalyticsTrade({
+        id: "h4",
+        open_time: "2026-11-04T06:00:00Z", // Wed 09:00 EAT
+        close_time: "2026-11-04T08:00:00Z",
+        pnl_usd: -50,
+        risk_usd: 50,
+        r_multiple: -1,
+      }),
+    ];
+
+    const heatmap = buildTimeHeatmap(trades, {
+      timezone: "Africa/Nairobi",
+      timeSource: "open_time",
+      breakevenThresholdUsd: 0.5,
+    });
+    const mon = heatmap.byWeekday[0];
+    assert.equal(mon.label, "Mon");
+    assert.equal(mon.count, 2);
+    assert.equal(mon.netPnlUsd, 150);
+    assert.equal(heatmap.matrix[0][1].count, 1); // Mon 01:00 EAT
+    assert.equal(heatmap.byHour[9].count, 3); // 09:00 EAT across Mon/Tue/Wed
+
+    const streaks = analyzeStreaks(trades, 0.5);
+    assert.equal(streaks.currentStreakType, "loss");
+    assert.equal(streaks.currentStreakCount, 2);
+    assert.equal(streaks.maxWinStreak, 2);
+    assert.equal(streaks.maxLossStreak, 2);
+    assert.equal(streaks.bestWinStreakPnlUsd, 150);
+    assert.equal(streaks.worstLossStreakPnlUsd, -100);
+    assert.deepEqual(streaks.winStreakDistribution, [{ length: 2, frequency: 1 }]);
+    assert.deepEqual(streaks.lossStreakDistribution, [{ length: 2, frequency: 1 }]);
+
+    // Empty case safety
+    const emptyStreaks = analyzeStreaks([], 0.5);
+    assert.equal(emptyStreaks.currentStreakType, "none");
+    assert.equal(emptyStreaks.avgWinStreakLength, null);
   });
 });
