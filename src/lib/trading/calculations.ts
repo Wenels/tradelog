@@ -939,6 +939,31 @@ export function getDateRangeDateKeys(params: {
   return { startKey, endKey };
 }
 
+/**
+ * Pads YYYY-MM-DD local bounds by +/- 1 day in UTC for Supabase range filtering
+ * before exact local-timezone filtering runs.
+ */
+export function getUtcPaddedDateBounds(
+  startKey: string | null,
+  endKey: string | null
+): { gteIso: string | null; lteIso: string | null } {
+  let gteIso: string | null = null;
+  let lteIso: string | null = null;
+  if (startKey) {
+    const startMs = Date.parse(`${startKey}T00:00:00Z`);
+    if (!Number.isNaN(startMs)) {
+      gteIso = new Date(startMs - 86_400_000).toISOString();
+    }
+  }
+  if (endKey) {
+    const endMs = Date.parse(`${endKey}T23:59:59Z`);
+    if (!Number.isNaN(endMs)) {
+      lteIso = new Date(endMs + 86_400_000).toISOString();
+    }
+  }
+  return { gteIso, lteIso };
+}
+
 export function isClosedDashboardTrade(
   trade: DashboardTradeInput
 ): trade is ClosedDashboardTrade {
@@ -1632,5 +1657,773 @@ export function buildDashboardBreakdowns(
     directionPie,
     sessionPie,
     pnlByEntryType,
+  };
+}
+
+// ============================================================================
+// Phase 5: System Edge Analytics (Setup, Bias, R:R, BE Cost, Heatmap, Streaks)
+// ============================================================================
+
+export type AnalyticsTradeInput = DashboardTradeInput & {
+  sl_pips: number | null;
+  tp_pips: number | null;
+  htf_bias: string | null;
+  bias_flip_recent: boolean;
+  zone_correct: boolean;
+  liquidity_target: boolean;
+  be_hit: boolean;
+  partial_taken: boolean;
+  reached_tp_after_exit: boolean;
+  checklist_passed: boolean;
+  followed_plan: boolean;
+};
+
+export type ClosedAnalyticsTrade = AnalyticsTradeInput & {
+  close_time: string;
+  pnl_usd: number;
+};
+
+export type GroupPerformanceMetrics = {
+  key: string;
+  label: string;
+  count: number;
+  wins: number;
+  losses: number;
+  breakevens: number;
+  winRatePercent: number | null;
+  netPnlUsd: number;
+  totalR: number;
+  averageR: number | null;
+  expectancyUsd: number | null;
+  profitFactor: number | null;
+  rSampleCount: number;
+};
+
+export type EdgeAnalyticsSummary = {
+  byEntryType: GroupPerformanceMetrics[];
+  bySession: GroupPerformanceMetrics[];
+  byDirection: GroupPerformanceMetrics[];
+  byHtfBias: GroupPerformanceMetrics[];
+  byBiasFlip: GroupPerformanceMetrics[];
+  byFollowedPlan: GroupPerformanceMetrics[];
+  byChecklistPassed: GroupPerformanceMetrics[];
+  byZoneCorrect: GroupPerformanceMetrics[];
+  untaggedCount: number;
+};
+
+export type PlannedVsAchievedPoint = {
+  id: string;
+  symbol: string;
+  direction: "buy" | "sell";
+  entryType: string;
+  dateKey: string;
+  plannedRR: number;
+  achievedR: number;
+  pnlUsd: number;
+};
+
+export type PlannedVsAchievedSummary = {
+  count: number;
+  avgPlannedRR: number | null;
+  avgAchievedR: number | null;
+  avgDiffR: number | null;
+  capturePercent: number | null;
+  points: PlannedVsAchievedPoint[];
+};
+
+export type BreakevenCostTradeItem = {
+  id: string;
+  symbol: string;
+  direction: "buy" | "sell";
+  closeTime: string;
+  dateKey: string;
+  entryType: string;
+  actualPnlUsd: number;
+  actualR: number | null;
+  plannedRR: number | null;
+  estimatedFullTpUsd: number | null;
+  missedUsd: number | null;
+};
+
+export type BreakevenCostSummary = {
+  totalBeHitCount: number;
+  reachedTpCount: number;
+  didNotReachTpCount: number;
+  reachedTpRatePercent: number | null;
+  actualNetPnlUsd: number;
+  actualTotalR: number;
+  estimatedTradesCount: number;
+  estimatedFullTpPnlUsd: number | null;
+  estimatedFullTpR: number | null;
+  missedPnlUsd: number | null;
+  missedR: number | null;
+  trades: BreakevenCostTradeItem[];
+};
+
+export type WeekdaySummary = {
+  dayIndex: number; // 0 = Mon .. 6 = Sun
+  label: string;
+  count: number;
+  wins: number;
+  losses: number;
+  breakevens: number;
+  winRatePercent: number | null;
+  netPnlUsd: number;
+  averageR: number | null;
+};
+
+export type HourSummary = {
+  hour: number; // 0..23
+  label: string;
+  count: number;
+  wins: number;
+  losses: number;
+  netPnlUsd: number;
+  averageR: number | null;
+};
+
+export type HeatmapCell = {
+  dayIndex: number;
+  hour: number;
+  count: number;
+  wins: number;
+  losses: number;
+  netPnlUsd: number;
+  averageR: number | null;
+};
+
+export type TimeHeatmapData = {
+  byWeekday: WeekdaySummary[];
+  byHour: HourSummary[];
+  matrix: HeatmapCell[][];
+  maxAbsCellPnlUsd: number;
+  maxAbsWeekdayPnlUsd: number;
+};
+
+export type StreakBucket = {
+  length: number;
+  frequency: number;
+};
+
+export type StreakAnalysis = {
+  currentStreakType: "win" | "loss" | "none";
+  currentStreakCount: number;
+  maxWinStreak: number;
+  maxLossStreak: number;
+  avgWinStreakLength: number | null;
+  avgLossStreakLength: number | null;
+  bestWinStreakPnlUsd: number | null;
+  worstLossStreakPnlUsd: number | null;
+  winStreakDistribution: StreakBucket[];
+  lossStreakDistribution: StreakBucket[];
+};
+
+function getTradeValidR(trade: ClosedDashboardTrade): number | null {
+  if (
+    trade.risk_usd == null ||
+    !Number.isFinite(trade.risk_usd) ||
+    trade.risk_usd <= 0
+  ) {
+    return null;
+  }
+  const rVal =
+    trade.r_multiple != null && Number.isFinite(trade.r_multiple)
+      ? trade.r_multiple
+      : calculateRMultiple(trade.pnl_usd, trade.risk_usd);
+  return rVal != null && Number.isFinite(rVal) ? rVal : null;
+}
+
+/**
+ * Shared metric aggregator for any subset of closed trades.
+ */
+export function computeGroupMetrics(
+  trades: readonly ClosedDashboardTrade[],
+  key: string,
+  label: string,
+  breakevenThresholdUsd: number = DEFAULT_BREAKEVEN_USD
+): GroupPerformanceMetrics {
+  let wins = 0;
+  let losses = 0;
+  let breakevens = 0;
+  let netPnlUsd = 0;
+  let winPnlSum = 0;
+  let lossPnlSum = 0;
+  let grossProfit = 0;
+  let grossLoss = 0;
+  let totalR = 0;
+  let rSampleCount = 0;
+
+  for (const trade of trades) {
+    const pnl = trade.pnl_usd;
+    netPnlUsd += pnl;
+    if (pnl > 0) grossProfit += pnl;
+    else if (pnl < 0) grossLoss += Math.abs(pnl);
+
+    const outcome = classifyTradeOutcome(pnl, breakevenThresholdUsd);
+    if (outcome === "win") {
+      wins += 1;
+      winPnlSum += pnl;
+    } else if (outcome === "loss") {
+      losses += 1;
+      lossPnlSum += pnl;
+    } else {
+      breakevens += 1;
+    }
+
+    const rVal = getTradeValidR(trade);
+    if (rVal != null) {
+      totalR += rVal;
+      rSampleCount += 1;
+    }
+  }
+
+  const count = trades.length;
+  const decisiveCount = wins + losses;
+  const winRatePercent =
+    decisiveCount > 0 ? roundTo((wins / decisiveCount) * 100, 1) : null;
+
+  let profitFactor: number | null = null;
+  if (count > 0) {
+    if (grossLoss > 0) profitFactor = roundTo(grossProfit / grossLoss, 2);
+    else if (grossProfit > 0) profitFactor = Infinity;
+  }
+
+  const averageR = rSampleCount > 0 ? roundTo(totalR / rSampleCount, 2) : null;
+  const expectancyUsd =
+    decisiveCount > 0
+      ? roundTo((winPnlSum + lossPnlSum) / decisiveCount, 2)
+      : count > 0
+      ? 0
+      : null;
+
+  return {
+    key,
+    label,
+    count,
+    wins,
+    losses,
+    breakevens,
+    winRatePercent,
+    netPnlUsd: roundTo(netPnlUsd, 2),
+    totalR: roundTo(totalR, 2),
+    averageR,
+    expectancyUsd,
+    profitFactor,
+    rSampleCount,
+  };
+}
+
+function groupAndSummarize<T extends ClosedDashboardTrade>(
+  trades: readonly T[],
+  keyFn: (t: T) => string,
+  orderedKeys: readonly string[],
+  threshold: number,
+  includeEmptyOrdered: boolean = false
+): GroupPerformanceMetrics[] {
+  const buckets = new Map<string, T[]>();
+  for (const t of trades) {
+    const k = keyFn(t);
+    const list = buckets.get(k);
+    if (list) list.push(t);
+    else buckets.set(k, [t]);
+  }
+
+  const result: GroupPerformanceMetrics[] = [];
+  for (const k of orderedKeys) {
+    const list = buckets.get(k) ?? [];
+    if (list.length > 0 || includeEmptyOrdered) {
+      result.push(computeGroupMetrics(list, k, k, threshold));
+    }
+  }
+  for (const [k, list] of buckets.entries()) {
+    if (!orderedKeys.includes(k) && list.length > 0) {
+      result.push(computeGroupMetrics(list, k, k, threshold));
+    }
+  }
+  return result;
+}
+
+/**
+ * Computes grouped system-edge breakdowns across entry type, session, direction,
+ * 4H bias, recent bias flip, plan adherence, checklist pass, and zone alignment.
+ */
+export function buildEdgeAnalytics(
+  closedTrades: readonly ClosedAnalyticsTrade[],
+  breakevenThresholdUsd: number = DEFAULT_BREAKEVEN_USD
+): EdgeAnalyticsSummary {
+  const untaggedCount = closedTrades.filter(
+    (t) => !t.entry_type || !t.session || !t.htf_bias
+  ).length;
+
+  return {
+    byEntryType: groupAndSummarize(
+      closedTrades,
+      (t) => (t.entry_type && t.entry_type.trim() ? t.entry_type : "Untagged"),
+      ENTRY_TYPE_ORDER,
+      breakevenThresholdUsd
+    ),
+    bySession: groupAndSummarize(
+      closedTrades,
+      (t) => (t.session && t.session.trim() ? t.session : "Untagged"),
+      SESSION_ORDER,
+      breakevenThresholdUsd
+    ),
+    byDirection: groupAndSummarize(
+      closedTrades,
+      (t) => (t.direction === "buy" ? "Buy" : "Sell"),
+      ["Buy", "Sell"],
+      breakevenThresholdUsd
+    ),
+    byHtfBias: groupAndSummarize(
+      closedTrades,
+      (t) =>
+        t.htf_bias === "bullish"
+          ? "Bullish"
+          : t.htf_bias === "bearish"
+          ? "Bearish"
+          : "Untagged",
+      ["Bullish", "Bearish", "Untagged"],
+      breakevenThresholdUsd
+    ),
+    byBiasFlip: groupAndSummarize(
+      closedTrades,
+      (t) => (t.bias_flip_recent ? "Recent 4H Flip (<=3d)" : "Established 4H Trend"),
+      ["Established 4H Trend", "Recent 4H Flip (<=3d)"],
+      breakevenThresholdUsd,
+      closedTrades.length > 0
+    ),
+    byFollowedPlan: groupAndSummarize(
+      closedTrades,
+      (t) => (t.followed_plan ? "Followed Plan" : "Broke Plan"),
+      ["Followed Plan", "Broke Plan"],
+      breakevenThresholdUsd,
+      closedTrades.length > 0
+    ),
+    byChecklistPassed: groupAndSummarize(
+      closedTrades,
+      (t) => (t.checklist_passed ? "Checklist Passed" : "Skipped Checklist"),
+      ["Checklist Passed", "Skipped Checklist"],
+      breakevenThresholdUsd,
+      closedTrades.length > 0
+    ),
+    byZoneCorrect: groupAndSummarize(
+      closedTrades,
+      (t) => (t.zone_correct ? "Correct Premium/Discount" : "Wrong/Unverified Zone"),
+      ["Correct Premium/Discount", "Wrong/Unverified Zone"],
+      breakevenThresholdUsd,
+      closedTrades.length > 0
+    ),
+    untaggedCount,
+  };
+}
+
+/**
+ * Compares Planned R:R (tp_pips / sl_pips) against Achieved R (r_multiple)
+ * for closed trades that have valid SL/TP distances and risk_usd > 0.
+ */
+export function analyzePlannedVsAchievedRR(
+  closedTrades: readonly ClosedAnalyticsTrade[],
+  timezone: string
+): PlannedVsAchievedSummary {
+  const tz = resolveTimezone(timezone);
+  const points: PlannedVsAchievedPoint[] = [];
+
+  for (const trade of sortClosedTradesAscending(closedTrades)) {
+    const plannedRR = calculatePlannedRR(trade.sl_pips, trade.tp_pips);
+    const achievedR = getTradeValidR(trade);
+    if (plannedRR == null || achievedR == null) {
+      continue;
+    }
+    points.push({
+      id: trade.id,
+      symbol: trade.symbol,
+      direction: trade.direction,
+      entryType: trade.entry_type ?? "Untagged",
+      dateKey: formatDateKeyInTimezone(trade.close_time, tz),
+      plannedRR: roundTo(plannedRR, 2),
+      achievedR: roundTo(achievedR, 2),
+      pnlUsd: roundTo(trade.pnl_usd, 2),
+    });
+  }
+
+  const count = points.length;
+  if (count === 0) {
+    return {
+      count: 0,
+      avgPlannedRR: null,
+      avgAchievedR: null,
+      avgDiffR: null,
+      capturePercent: null,
+      points: [],
+    };
+  }
+
+  const plannedSum = points.reduce((s, p) => s + p.plannedRR, 0);
+  const achievedSum = points.reduce((s, p) => s + p.achievedR, 0);
+  const avgPlannedRR = roundTo(plannedSum / count, 2);
+  const avgAchievedR = roundTo(achievedSum / count, 2);
+  const avgDiffR = roundTo(avgAchievedR - avgPlannedRR, 2);
+  const capturePercent =
+    avgPlannedRR > 0 ? roundTo((avgAchievedR / avgPlannedRR) * 100, 1) : null;
+
+  return {
+    count,
+    avgPlannedRR,
+    avgAchievedR,
+    avgDiffR,
+    capturePercent,
+    points,
+  };
+}
+
+/**
+ * Tracks the opportunity cost of trades where SL was moved to breakeven (be_hit)
+ * and price subsequently reached the original TP anyway (reached_tp_after_exit).
+ */
+export function analyzeBreakevenCost(
+  closedTrades: readonly ClosedAnalyticsTrade[],
+  timezone: string
+): BreakevenCostSummary {
+  const tz = resolveTimezone(timezone);
+  const beTrades = sortClosedTradesAscending(closedTrades).filter((t) => t.be_hit);
+  const totalBeHitCount = beTrades.length;
+
+  const reachedTpTrades = beTrades.filter((t) => t.reached_tp_after_exit);
+  const reachedTpCount = reachedTpTrades.length;
+  const didNotReachTpCount = totalBeHitCount - reachedTpCount;
+  const reachedTpRatePercent =
+    totalBeHitCount > 0 ? roundTo((reachedTpCount / totalBeHitCount) * 100, 1) : null;
+
+  let actualNetPnlUsd = 0;
+  let actualTotalR = 0;
+  let estimatedTradesCount = 0;
+  let estFullPnlSum = 0;
+  let estActualPnlOnEstimated = 0;
+  let estFullRSum = 0;
+  let estActualROnEstimated = 0;
+
+  const items: BreakevenCostTradeItem[] = reachedTpTrades.map((trade) => {
+    const actualPnl = roundTo(trade.pnl_usd, 2);
+    const actualR = getTradeValidR(trade);
+    const plannedRR = calculatePlannedRR(trade.sl_pips, trade.tp_pips);
+
+    actualNetPnlUsd += actualPnl;
+    if (actualR != null) {
+      actualTotalR += actualR;
+    }
+
+    let estimatedFullTpUsd: number | null = null;
+    let missedUsd: number | null = null;
+    if (
+      plannedRR != null &&
+      trade.risk_usd != null &&
+      Number.isFinite(trade.risk_usd) &&
+      trade.risk_usd > 0
+    ) {
+      estimatedFullTpUsd = roundTo(plannedRR * trade.risk_usd, 2);
+      missedUsd = roundTo(estimatedFullTpUsd - actualPnl, 2);
+      estimatedTradesCount += 1;
+      estFullPnlSum += estimatedFullTpUsd;
+      estActualPnlOnEstimated += actualPnl;
+      estFullRSum += plannedRR;
+      estActualROnEstimated += actualR ?? 0;
+    }
+
+    return {
+      id: trade.id,
+      symbol: trade.symbol,
+      direction: trade.direction,
+      closeTime: trade.close_time,
+      dateKey: formatDateKeyInTimezone(trade.close_time, tz),
+      entryType: trade.entry_type ?? "Untagged",
+      actualPnlUsd: actualPnl,
+      actualR: actualR != null ? roundTo(actualR, 2) : null,
+      plannedRR,
+      estimatedFullTpUsd,
+      missedUsd,
+    };
+  });
+
+  const estimatedFullTpPnlUsd =
+    estimatedTradesCount > 0 ? roundTo(estFullPnlSum, 2) : null;
+  const estimatedFullTpR =
+    estimatedTradesCount > 0 ? roundTo(estFullRSum, 2) : null;
+  const missedPnlUsd =
+    estimatedTradesCount > 0
+      ? roundTo(estFullPnlSum - estActualPnlOnEstimated, 2)
+      : null;
+  const missedR =
+    estimatedTradesCount > 0
+      ? roundTo(estFullRSum - estActualROnEstimated, 2)
+      : null;
+
+  return {
+    totalBeHitCount,
+    reachedTpCount,
+    didNotReachTpCount,
+    reachedTpRatePercent,
+    actualNetPnlUsd: roundTo(actualNetPnlUsd, 2),
+    actualTotalR: roundTo(actualTotalR, 2),
+    estimatedTradesCount,
+    estimatedFullTpPnlUsd,
+    estimatedFullTpR,
+    missedPnlUsd,
+    missedR,
+    trades: items,
+  };
+}
+
+const WEEKDAY_ORDER = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as const;
+
+function getWeekdayAndHourInTimezone(
+  isoTimestamp: string,
+  timezone: string
+): { dayIndex: number; hour: number } | null {
+  const dt = new Date(isoTimestamp);
+  if (Number.isNaN(dt.getTime())) {
+    return null;
+  }
+  const tz = resolveTimezone(timezone);
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: tz,
+    weekday: "short",
+    hour: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(dt);
+
+  const wd = parts.find((p) => p.type === "weekday")?.value ?? "";
+  const hrStr = parts.find((p) => p.type === "hour")?.value ?? "";
+  const dayIndex = (WEEKDAY_ORDER as readonly string[]).indexOf(wd);
+  const hour = Number(hrStr);
+
+  if (dayIndex < 0 || !Number.isInteger(hour) || hour < 0 || hour > 23) {
+    return null;
+  }
+  return { dayIndex, hour };
+}
+
+/**
+ * Builds day-of-week (Mon-Sun), hour-of-day (00-23), and 7x24 heatmap matrix
+ * in the user's local timezone using either entry time (open_time) or close_time.
+ */
+export function buildTimeHeatmap(
+  closedTrades: readonly ClosedDashboardTrade[],
+  options: {
+    timezone: string;
+    timeSource?: "open_time" | "close_time";
+    breakevenThresholdUsd?: number;
+  }
+): TimeHeatmapData {
+  const tz = resolveTimezone(options.timezone);
+  const timeSource = options.timeSource ?? "open_time";
+  const threshold = options.breakevenThresholdUsd ?? DEFAULT_BREAKEVEN_USD;
+
+  type AccBucket = {
+    count: number;
+    wins: number;
+    losses: number;
+    breakevens: number;
+    netPnlUsd: number;
+    rSum: number;
+    rCount: number;
+  };
+
+  const makeAcc = (): AccBucket => ({
+    count: 0,
+    wins: 0,
+    losses: 0,
+    breakevens: 0,
+    netPnlUsd: 0,
+    rSum: 0,
+    rCount: 0,
+  });
+
+  const weekdayAcc = Array.from({ length: 7 }, makeAcc);
+  const hourAcc = Array.from({ length: 24 }, makeAcc);
+  const matrixAcc = Array.from({ length: 7 }, () =>
+    Array.from({ length: 24 }, makeAcc)
+  );
+
+  for (const trade of closedTrades) {
+    const ts = timeSource === "open_time" ? trade.open_time : trade.close_time;
+    const coords = getWeekdayAndHourInTimezone(ts, tz);
+    if (!coords) continue;
+
+    const outcome = classifyTradeOutcome(trade.pnl_usd, threshold);
+    const rVal = getTradeValidR(trade);
+
+    const targets = [
+      weekdayAcc[coords.dayIndex],
+      hourAcc[coords.hour],
+      matrixAcc[coords.dayIndex][coords.hour],
+    ];
+    for (const acc of targets) {
+      acc.count += 1;
+      acc.netPnlUsd += trade.pnl_usd;
+      if (outcome === "win") acc.wins += 1;
+      else if (outcome === "loss") acc.losses += 1;
+      else acc.breakevens += 1;
+      if (rVal != null) {
+        acc.rSum += rVal;
+        acc.rCount += 1;
+      }
+    }
+  }
+
+  let maxAbsWeekdayPnlUsd = 0;
+  const byWeekday: WeekdaySummary[] = weekdayAcc.map((acc, dayIndex) => {
+    const net = roundTo(acc.netPnlUsd, 2);
+    if (Math.abs(net) > maxAbsWeekdayPnlUsd) {
+      maxAbsWeekdayPnlUsd = Math.abs(net);
+    }
+    const decisive = acc.wins + acc.losses;
+    return {
+      dayIndex,
+      label: WEEKDAY_ORDER[dayIndex],
+      count: acc.count,
+      wins: acc.wins,
+      losses: acc.losses,
+      breakevens: acc.breakevens,
+      winRatePercent: decisive > 0 ? roundTo((acc.wins / decisive) * 100, 1) : null,
+      netPnlUsd: net,
+      averageR: acc.rCount > 0 ? roundTo(acc.rSum / acc.rCount, 2) : null,
+    };
+  });
+
+  const byHour: HourSummary[] = hourAcc.map((acc, hour) => ({
+    hour,
+    label: `${String(hour).padStart(2, "0")}:00`,
+    count: acc.count,
+    wins: acc.wins,
+    losses: acc.losses,
+    netPnlUsd: roundTo(acc.netPnlUsd, 2),
+    averageR: acc.rCount > 0 ? roundTo(acc.rSum / acc.rCount, 2) : null,
+  }));
+
+  let maxAbsCellPnlUsd = 0;
+  const matrix: HeatmapCell[][] = matrixAcc.map((row, dayIndex) =>
+    row.map((acc, hour) => {
+      const net = roundTo(acc.netPnlUsd, 2);
+      if (Math.abs(net) > maxAbsCellPnlUsd) {
+        maxAbsCellPnlUsd = Math.abs(net);
+      }
+      return {
+        dayIndex,
+        hour,
+        count: acc.count,
+        wins: acc.wins,
+        losses: acc.losses,
+        netPnlUsd: net,
+        averageR: acc.rCount > 0 ? roundTo(acc.rSum / acc.rCount, 2) : null,
+      };
+    })
+  );
+
+  return {
+    byWeekday,
+    byHour,
+    matrix,
+    maxAbsCellPnlUsd: roundTo(maxAbsCellPnlUsd, 2),
+    maxAbsWeekdayPnlUsd: roundTo(maxAbsWeekdayPnlUsd, 2),
+  };
+}
+
+/**
+ * Analyzes win and loss streaks ordered by close_time.
+ */
+export function analyzeStreaks(
+  closedTrades: readonly ClosedDashboardTrade[],
+  breakevenThresholdUsd: number = DEFAULT_BREAKEVEN_USD
+): StreakAnalysis {
+  const ordered = sortClosedTradesAscending(closedTrades);
+
+  const winRunLengths: number[] = [];
+  const lossRunLengths: number[] = [];
+  let bestWinStreakPnlUsd: number | null = null;
+  let worstLossStreakPnlUsd: number | null = null;
+
+  let activeType: "win" | "loss" | "none" = "none";
+  let activeLen = 0;
+  let activePnl = 0;
+
+  const commitRun = () => {
+    if (activeType === "win" && activeLen > 0) {
+      winRunLengths.push(activeLen);
+      const roundedPnl = roundTo(activePnl, 2);
+      if (bestWinStreakPnlUsd == null || roundedPnl > bestWinStreakPnlUsd) {
+        bestWinStreakPnlUsd = roundedPnl;
+      }
+    } else if (activeType === "loss" && activeLen > 0) {
+      lossRunLengths.push(activeLen);
+      const roundedPnl = roundTo(activePnl, 2);
+      if (worstLossStreakPnlUsd == null || roundedPnl < worstLossStreakPnlUsd) {
+        worstLossStreakPnlUsd = roundedPnl;
+      }
+    }
+  };
+
+  for (const trade of ordered) {
+    const outcome = classifyTradeOutcome(trade.pnl_usd, breakevenThresholdUsd);
+    if (outcome === "win") {
+      if (activeType === "win") {
+        activeLen += 1;
+        activePnl += trade.pnl_usd;
+      } else {
+        commitRun();
+        activeType = "win";
+        activeLen = 1;
+        activePnl = trade.pnl_usd;
+      }
+    } else if (outcome === "loss") {
+      if (activeType === "loss") {
+        activeLen += 1;
+        activePnl += trade.pnl_usd;
+      } else {
+        commitRun();
+        activeType = "loss";
+        activeLen = 1;
+        activePnl = trade.pnl_usd;
+      }
+    } else {
+      commitRun();
+      activeType = "none";
+      activeLen = 0;
+      activePnl = 0;
+    }
+  }
+  commitRun();
+
+  const toDist = (lengths: number[]): StreakBucket[] => {
+    const counts = new Map<number, number>();
+    for (const len of lengths) {
+      counts.set(len, (counts.get(len) ?? 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([length, frequency]) => ({ length, frequency }));
+  };
+
+  const maxWinStreak = winRunLengths.length > 0 ? Math.max(...winRunLengths) : 0;
+  const maxLossStreak = lossRunLengths.length > 0 ? Math.max(...lossRunLengths) : 0;
+  const avgWinStreakLength =
+    winRunLengths.length > 0
+      ? roundTo(winRunLengths.reduce((s, v) => s + v, 0) / winRunLengths.length, 2)
+      : null;
+  const avgLossStreakLength =
+    lossRunLengths.length > 0
+      ? roundTo(lossRunLengths.reduce((s, v) => s + v, 0) / lossRunLengths.length, 2)
+      : null;
+
+  return {
+    currentStreakType: activeType,
+    currentStreakCount: activeLen,
+    maxWinStreak,
+    maxLossStreak,
+    avgWinStreakLength,
+    avgLossStreakLength,
+    bestWinStreakPnlUsd,
+    worstLossStreakPnlUsd,
+    winStreakDistribution: toDist(winRunLengths),
+    lossStreakDistribution: toDist(lossRunLengths),
   };
 }

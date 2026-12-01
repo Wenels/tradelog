@@ -21,6 +21,7 @@ import {
   filterDashboardTrades,
   formatDateKeyInTimezone,
   getDateRangeDateKeys,
+  getUtcPaddedDateBounds,
   summarizeDashboardStats,
   type ClosedDashboardTrade,
   type DashboardTradeInput,
@@ -47,28 +48,6 @@ type DashboardClientProps = {
   initialAccountNetClosedPnlAll: number;
   initialError?: string | null;
 };
-
-function padUtcDateBounds(
-  startKey: string | null,
-  endKey: string | null
-): { gteIso: string | null; lteIso: string | null } {
-  let gteIso: string | null = null;
-  let lteIso: string | null = null;
-
-  if (startKey) {
-    const startMs = Date.parse(`${startKey}T00:00:00Z`);
-    if (!Number.isNaN(startMs)) {
-      gteIso = new Date(startMs - 86_400_000).toISOString();
-    }
-  }
-  if (endKey) {
-    const endMs = Date.parse(`${endKey}T23:59:59Z`);
-    if (!Number.isNaN(endMs)) {
-      lteIso = new Date(endMs + 86_400_000).toISOString();
-    }
-  }
-  return { gteIso, lteIso };
-}
 
 export function DashboardClient({
   userId,
@@ -123,7 +102,7 @@ export function DashboardClient({
       setErrorMessage(null);
       try {
         const supabase = createClient();
-        const { gteIso, lteIso } = padUtcDateBounds(
+        const { gteIso, lteIso } = getUtcPaddedDateBounds(
           dateBounds.startKey,
           dateBounds.endKey
         );
