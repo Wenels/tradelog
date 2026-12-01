@@ -1,16 +1,38 @@
-import { PhasePlaceholder } from "@/components/ui/phase-placeholder";
+import { createClient } from "@/lib/supabase/server";
+import {
+  DEFAULT_TIMEZONE,
+  ensureUserSettings,
+} from "@/lib/supabase/ensure-user-settings";
+import { resolveTimezone } from "@/lib/trading/calculations";
+import { JournalClient } from "@/components/journal/journal-client";
 
-export default function JournalPage() {
+export default async function JournalPage() {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) {
+    return null;
+  }
+
+  const [entriesRes, settings] = await Promise.all([
+    supabase
+      .from("journal_entries")
+      .select("*")
+      .order("date", { ascending: false })
+      .order("created_at", { ascending: false }),
+    ensureUserSettings(supabase, user.id),
+  ]);
+
+  const timezone = resolveTimezone(settings?.timezone ?? DEFAULT_TIMEZONE);
+
   return (
-    <PhasePlaceholder
-      title="Trading Journal"
-      phase="Phase 6"
-      description="Free-form reflections with calendar view, search, mood tracking, and guided prompts."
-      plannedFeatures={[
-        "Entry types: general, weekly reflection, after a big win, after a big loss, pre-live-trading commitment",
-        "Built-in writing prompts to surface emotional triggers and rule breaks",
-        "Calendar filter and keyword search",
-      ]}
+    <JournalClient
+      userId={user.id}
+      timezone={timezone}
+      initialEntries={entriesRes.data ?? []}
+      initialError={entriesRes.error?.message ?? null}
     />
   );
 }

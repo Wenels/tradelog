@@ -416,13 +416,25 @@ export function TradeDetailView({ trade, account, pipSizeMap, userId }: TradeDet
       </div>
 
       {/* Tags & Notes */}
-      {(trade.mistake_tags.length > 0 ||
+      {(trade.mental_state_before != null ||
+        trade.mistake_tags.length > 0 ||
         trade.emotion_tags_before.length > 0 ||
         trade.emotion_tags_after.length > 0 ||
+        trade.what_i_felt_during ||
+        trade.mistake_explanation ||
+        trade.lesson_learned ||
         trade.notes) && (
         <div className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5">
           <h2 className="text-sm font-semibold text-zinc-100">Psychology &amp; Notes</h2>
           <div className="mt-3 space-y-3">
+            {trade.mental_state_before != null && (
+              <div>
+                <p className="mb-1 text-xs text-zinc-500">Mental State Before Entry</p>
+                <span className="inline-block rounded-full border border-zinc-700 bg-zinc-800 px-2.5 py-0.5 font-mono text-xs text-zinc-200">
+                  {trade.mental_state_before} / 5
+                </span>
+              </div>
+            )}
             {trade.mistake_tags.length > 0 && (
               <div>
                 <p className="mb-1.5 text-xs text-zinc-500">Mistake Tags</p>
