@@ -32,9 +32,13 @@ import {
   calculateRMultiple,
   calculateSlPips,
   calculateTpPips,
+  EMOTIONS_AFTER_OPTIONS,
+  EMOTIONS_BEFORE_OPTIONS,
   getPipSize,
+  MENTAL_STATE_LABELS,
   normalizeSymbol,
 } from "@/lib/trading/calculations";
+import { DEFAULT_MISTAKE_TAGS } from "@/lib/supabase/ensure-user-settings";
 import { PositionSizeCalculator } from "@/components/calculator/position-size-calculator";
 
 const COMMON_SYMBOLS = ["XAUUSD", "EURUSD", "GBPAUD"] as const;
@@ -98,6 +102,7 @@ type TradeFormProps = {
   defaultAccountId: string | null;
   pipSizeMap: PipSizeMap;
   maxRiskPerTradeUsd: number;
+  availableMistakeTags?: string[];
   initialTrade?: TradeRow;
   prefill?: TradeFormPrefill;
 };
@@ -108,6 +113,7 @@ export function TradeForm({
   defaultAccountId,
   pipSizeMap,
   maxRiskPerTradeUsd,
+  availableMistakeTags,
   initialTrade,
   prefill,
 }: TradeFormProps) {
@@ -209,6 +215,36 @@ export function TradeForm({
   );
   const [followedPlan, setFollowedPlan] = useState<boolean>(
     initialTrade?.followed_plan ?? true
+  );
+  const [mentalStateBefore, setMentalStateBefore] = useState<number | null>(
+    initialTrade?.mental_state_before ?? null
+  );
+  const [emotionTagsBefore, setEmotionTagsBefore] = useState<string[]>(
+    initialTrade?.emotion_tags_before ?? []
+  );
+  const [emotionTagsAfter, setEmotionTagsAfter] = useState<string[]>(
+    initialTrade?.emotion_tags_after ?? []
+  );
+  const [whatIFeltDuring, setWhatIFeltDuring] = useState<string>(
+    initialTrade?.what_i_felt_during ?? ""
+  );
+  const [mistakeTags, setMistakeTags] = useState<string[]>(
+    initialTrade?.mistake_tags ?? []
+  );
+  const [mistakeOptions, setMistakeOptions] = useState<string[]>(() =>
+    Array.from(
+      new Set([
+        ...(availableMistakeTags ?? DEFAULT_MISTAKE_TAGS),
+        ...(initialTrade?.mistake_tags ?? []),
+      ])
+    )
+  );
+  const [customMistakeInput, setCustomMistakeInput] = useState<string>("");
+  const [mistakeExplanation, setMistakeExplanation] = useState<string>(
+    initialTrade?.mistake_explanation ?? ""
+  );
+  const [lessonLearned, setLessonLearned] = useState<string>(
+    initialTrade?.lesson_learned ?? ""
   );
   const [notes, setNotes] = useState<string>(initialTrade?.notes ?? "");
 
@@ -326,6 +362,27 @@ export function TradeForm({
     setPnlUsdInput(est != null ? String(est) : "");
   }
 
+  function toggleTag(
+    tag: string,
+    setter: React.Dispatch<React.SetStateAction<string[]>>
+  ) {
+    setter((prev) =>
+      prev.includes(tag) ? prev.filter((item) => item !== tag) : [...prev, tag]
+    );
+  }
+
+  function handleAddCustomMistakeTag() {
+    const trimmed = customMistakeInput.trim();
+    if (!trimmed) return;
+    if (!mistakeOptions.includes(trimmed)) {
+      setMistakeOptions((prev) => [...prev, trimmed]);
+    }
+    if (!mistakeTags.includes(trimmed)) {
+      setMistakeTags((prev) => [...prev, trimmed]);
+    }
+    setCustomMistakeInput("");
+  }
+
   function toggleChecklistItem(key: keyof ChecklistItems) {
     setChecklistItems((prev) => ({
       ...prev,
@@ -416,6 +473,17 @@ export function TradeForm({
         checklist_passed: checklistPassed,
         checklist_items: checklistItems,
         followed_plan: followedPlan,
+        mental_state_before: mentalStateBefore,
+        emotion_tags_before: emotionTagsBefore,
+        emotion_tags_after: emotionTagsAfter,
+        what_i_felt_during: whatIFeltDuring.trim()
+          ? whatIFeltDuring.trim()
+          : null,
+        mistake_tags: mistakeTags,
+        mistake_explanation: mistakeExplanation.trim()
+          ? mistakeExplanation.trim()
+          : null,
+        lesson_learned: lessonLearned.trim() ? lessonLearned.trim() : null,
         notes: notes.trim() ? notes.trim() : null,
       };
 
@@ -1187,20 +1255,231 @@ export function TradeForm({
           </label>
         </section>
 
-        {/* Section 5: Notes */}
-        <section className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5">
-          <h2 className="text-sm font-semibold text-zinc-100">5. Notes</h2>
-          <p className="mt-0.5 text-xs text-zinc-500">
-            Screenshots (Phase 3) and psychology quick-tags (Phase 6) will plug
-            in right below this section.
-          </p>
-          <textarea
-            rows={3}
-            value={notes}
-            onChange={(e) => setNotes(e.target.value)}
-            placeholder="Setup observations, market structure notes, execution thoughts..."
-            className="mt-3 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
-          />
+        {/* Section 5: Psychology, Emotions & Mistakes */}
+        <section className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5 space-y-5">
+          <div>
+            <h2 className="text-sm font-semibold text-zinc-100">
+              5. Psychology, Emotions &amp; Mistakes
+            </h2>
+            <p className="mt-0.5 text-xs text-zinc-500">
+              Honest emotional and mistake tags drive your Psychology &amp; Weaknesses analytics.
+            </p>
+          </div>
+
+          {/* Mental State Before Entry (1-5) */}
+          <div>
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-xs font-medium text-zinc-400">
+                Mental State Before Entry (1 = calm/focused, 5 = anxious/impatient)
+              </span>
+              {mentalStateBefore != null && (
+                <button
+                  type="button"
+                  onClick={() => setMentalStateBefore(null)}
+                  className="text-[11px] text-zinc-500 hover:text-zinc-300"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+              {[1, 2, 3, 4, 5].map((lvl) => (
+                <button
+                  key={lvl}
+                  type="button"
+                  onClick={() => setMentalStateBefore(lvl)}
+                  className={`rounded-lg border px-2.5 py-2 text-left text-xs font-medium transition ${
+                    mentalStateBefore === lvl
+                      ? lvl <= 2
+                        ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-300"
+                        : lvl === 3
+                        ? "border-sky-500/60 bg-sky-500/15 text-sky-300"
+                        : "border-rose-500/60 bg-rose-500/15 text-rose-300"
+                      : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  {MENTAL_STATE_LABELS[lvl]}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Emotions Before */}
+          <div>
+            <span className="mb-2 block text-xs font-medium text-zinc-400">
+              Emotions Before Entry
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {EMOTIONS_BEFORE_OPTIONS.map((tag) => {
+                const selected = emotionTagsBefore.includes(tag);
+                return (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => toggleTag(tag, setEmotionTagsBefore)}
+                    className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
+                      selected
+                        ? "border-sky-500/60 bg-sky-500/15 text-sky-300"
+                        : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    {tag}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Emotions After */}
+          <div>
+            <span className="mb-2 block text-xs font-medium text-zinc-400">
+              Emotions After Exit
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {EMOTIONS_AFTER_OPTIONS.map((tag) => {
+                const selected = emotionTagsAfter.includes(tag);
+                return (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => toggleTag(tag, setEmotionTagsAfter)}
+                    className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
+                      selected
+                        ? "border-purple-500/60 bg-purple-500/15 text-purple-300"
+                        : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    {tag}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Mistake Tags */}
+          <div>
+            <span className="mb-2 block text-xs font-medium text-zinc-400">
+              Mistake Tags
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {mistakeOptions.map((tag) => {
+                const selected = mistakeTags.includes(tag);
+                return (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => toggleTag(tag, setMistakeTags)}
+                    className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
+                      selected
+                        ? "border-rose-500/60 bg-rose-500/15 text-rose-300"
+                        : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    {tag}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="mt-2.5 flex gap-2">
+              <input
+                type="text"
+                value={customMistakeInput}
+                onChange={(e) => setCustomMistakeInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    handleAddCustomMistakeTag();
+                  }
+                }}
+                placeholder="Add custom mistake tag..."
+                className="w-60 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={handleAddCustomMistakeTag}
+                className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:border-zinc-700 hover:text-zinc-100"
+              >
+                Add Tag
+              </button>
+            </div>
+          </div>
+
+          <div className="grid gap-4 md:grid-cols-2">
+            <div>
+              <label
+                htmlFor="trade-felt-during"
+                className="mb-1.5 block text-xs font-medium text-zinc-400"
+              >
+                What I Felt During the Trade
+              </label>
+              <textarea
+                id="trade-felt-during"
+                rows={2}
+                value={whatIFeltDuring}
+                onChange={(e) => setWhatIFeltDuring(e.target.value)}
+                placeholder="Urge to close early, moved SL, felt calm waiting for TP..."
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="trade-mistake-exp"
+                className="mb-1.5 block text-xs font-medium text-zinc-400"
+              >
+                Mistake Explanation (if any)
+              </label>
+              <textarea
+                id="trade-mistake-exp"
+                rows={2}
+                value={mistakeExplanation}
+                onChange={(e) => setMistakeExplanation(e.target.value)}
+                placeholder="Why did this mistake happen? What triggered it?"
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
+              />
+            </div>
+          </div>
+        </section>
+
+        {/* Section 6: Notes & Lesson Learned */}
+        <section className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5 space-y-4">
+          <h2 className="text-sm font-semibold text-zinc-100">
+            6. Notes &amp; Lesson Learned
+          </h2>
+
+          <div>
+            <label
+              htmlFor="trade-lesson"
+              className="mb-1.5 block text-xs font-medium text-zinc-400"
+            >
+              Key Lesson Learned
+            </label>
+            <input
+              id="trade-lesson"
+              type="text"
+              value={lessonLearned}
+              onChange={(e) => setLessonLearned(e.target.value)}
+              placeholder="One concrete takeaway to carry into the next trade..."
+              className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="trade-notes"
+              className="mb-1.5 block text-xs font-medium text-zinc-400"
+            >
+              Setup &amp; Execution Notes
+            </label>
+            <textarea
+              id="trade-notes"
+              rows={3}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Setup observations, market structure notes, execution thoughts..."
+              className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
+            />
+          </div>
         </section>
 
         <div className="flex flex-wrap items-center justify-end gap-3">

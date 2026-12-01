@@ -1,7 +1,11 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  analyzeAfterConsecutiveLosses,
   analyzeBreakevenCost,
+  analyzeEmotionsBefore,
+  analyzeMentalState,
+  analyzeMistakeCosts,
   analyzePlannedVsAchievedRR,
   analyzeStreaks,
   buildDailyPnlMap,
@@ -10,6 +14,7 @@ import {
   buildEquityCurve,
   buildMonthCalendarGrid,
   buildTimeHeatmap,
+  buildWeeklyMistakeSeries,
   calculateAccountBalance,
   calculateGrossPnlUsd,
   calculateMaxDrawdown,
@@ -20,6 +25,7 @@ import {
   calculateRiskUsdFromLot,
   calculateRMultiple,
   classifyTradeOutcome,
+  countMistakeOccurrences,
   filterDashboardTrades,
   formatDateKeyInTimezone,
   getContractSize,
@@ -34,7 +40,9 @@ import {
   type AnalyticsTradeInput,
   type ClosedAnalyticsTrade,
   type ClosedDashboardTrade,
+  type ClosedPsychologyTrade,
   type DashboardTradeInput,
+  type PsychologyTradeInput,
 } from "./calculations.ts";
 
 describe("pip size and contract math", () => {
@@ -719,5 +727,166 @@ describe("Phase 5: System edge analytics", () => {
     const emptyStreaks = analyzeStreaks([], 0.5);
     assert.equal(emptyStreaks.currentStreakType, "none");
     assert.equal(emptyStreaks.avgWinStreakLength, null);
+  });
+});
+
+function makePsychologyTrade(
+  overrides: Partial<PsychologyTradeInput> & { id: string }
+): ClosedPsychologyTrade {
+  return {
+    symbol: "XAUUSD",
+    direction: "buy",
+    open_time: "2026-11-10T08:00:00Z",
+    close_time: "2026-11-10T10:00:00Z",
+    pnl_usd: 100,
+    risk_usd: 50,
+    r_multiple: 2,
+    session: "London",
+    entry_type: "FVG",
+    mental_state_before: 2,
+    emotion_tags_before: ["calm"],
+    emotion_tags_after: ["relieved"],
+    mistake_tags: [],
+    followed_plan: true,
+    is_sample: false,
+    ...overrides,
+  } as ClosedPsychologyTrade;
+}
+
+describe("Phase 6: Psychology analytics, tilt & weaknesses", () => {
+  it("analyzes emotions before entry and ranks mistake R-costs", () => {
+    const trades: ClosedPsychologyTrade[] = [
+      makePsychologyTrade({
+        id: "p1",
+        emotion_tags_before: ["calm", "confident"],
+        mistake_tags: [],
+        pnl_usd: 150,
+        risk_usd: 50,
+        r_multiple: 3,
+      }),
+      makePsychologyTrade({
+        id: "p2",
+        emotion_tags_before: ["impatient", "FOMO"],
+        mistake_tags: ["early entry", "FOMO entry"],
+        pnl_usd: -50,
+        risk_usd: 50,
+        r_multiple: -1,
+        followed_plan: false,
+      }),
+      makePsychologyTrade({
+        id: "p3",
+        emotion_tags_before: ["impatient"],
+        mistake_tags: ["early entry"],
+        pnl_usd: -50,
+        risk_usd: 50,
+        r_multiple: -1,
+        followed_plan: false,
+      }),
+    ];
+
+    const emotions = analyzeEmotionsBefore(trades, 0.5);
+    const calm = emotions.find((e) => e.key === "calm");
+    const impatient = emotions.find((e) => e.key === "impatient");
+    assert.equal(calm?.winRatePercent, 100);
+    assert.equal(calm?.averageR, 3);
+    assert.equal(impatient?.count, 2);
+    assert.equal(impatient?.winRatePercent, 0);
+    assert.equal(impatient?.averageR, -1);
+
+    const mistakes = analyzeMistakeCosts(trades, 0.5);
+    assert.equal(mistakes.cleanTradesCount, 1);
+    assert.equal(mistakes.mistakeTradesCount, 2);
+    assert.equal(mistakes.byMistake[0].key, "early entry");
+    assert.equal(mistakes.byMistake[0].totalR, -2);
+    assert.equal(mistakes.byMistake[0].netPnlUsd, -100);
+    assert.equal(mistakes.byMistake[1].key, "FOMO entry");
+    assert.equal(mistakes.byMistake[1].totalR, -1);
+  });
+
+  it("detects post-loss tilt, mental state trend, and weakness occurrence counts", () => {
+    const trades: ClosedPsychologyTrade[] = [
+      makePsychologyTrade({
+        id: "l1",
+        close_time: "2026-11-24T10:00:00Z",
+        pnl_usd: -50,
+        risk_usd: 50,
+        r_multiple: -1,
+        mental_state_before: 2,
+        mistake_tags: [],
+      }),
+      makePsychologyTrade({
+        id: "l2",
+        close_time: "2026-11-25T10:00:00Z", // after 1 loss
+        pnl_usd: -50,
+        risk_usd: 50,
+        r_multiple: -1,
+        mental_state_before: 4,
+        mistake_tags: ["early entry"],
+        followed_plan: false,
+      }),
+      makePsychologyTrade({
+        id: "l3",
+        close_time: "2026-11-29T10:00:00Z", // after 2 consecutive losses!
+        pnl_usd: -50,
+        risk_usd: 50,
+        r_multiple: -1,
+        mental_state_before: 5,
+        mistake_tags: ["revenge trade", "early entry"],
+        followed_plan: false,
+      }),
+      makePsychologyTrade({
+        id: "w1",
+        close_time: "2026-11-30T10:00:00Z", // after 3 losses -> reset on win
+        pnl_usd: 150,
+        risk_usd: 50,
+        r_multiple: 3,
+        mental_state_before: 1,
+        mistake_tags: [],
+        followed_plan: true,
+      }),
+    ];
+
+    const afterLoss = analyzeAfterConsecutiveLosses(trades, {
+      breakevenThresholdUsd: 0.5,
+    });
+    assert.equal(afterLoss[0].count, 1); // l1 (0 prior losses)
+    assert.equal(afterLoss[1].count, 1); // l2 (1 prior loss)
+    assert.equal(afterLoss[1].mistakeRatePercent, 100);
+    assert.equal(afterLoss[2].count, 2); // l3 & w1 (2+ prior losses)
+    assert.equal(afterLoss[2].brokePlanCount, 1);
+
+    const ms = analyzeMentalState(trades, {
+      timezone: "Africa/Nairobi",
+      breakevenThresholdUsd: 0.5,
+    });
+    assert.equal(ms.trend.length, 4);
+    assert.equal(ms.avgMentalState, 3);
+    assert.equal(ms.calmWinRatePercent, 50); // l1 (-50, level 2) & w1 (+150, level 1)
+    assert.equal(ms.stressedWinRatePercent, 0); // l2 (4) & l3 (5)
+
+    const now = new Date("2026-12-01T12:00:00Z");
+    const occ = countMistakeOccurrences({
+      trades,
+      mistakeTag: "Early Entry",
+      timezone: "Africa/Nairobi",
+      now,
+    });
+    assert.equal(occ.last7DaysCount, 2); // Nov 25 & Nov 29 within Nov 25..Dec 1
+    assert.equal(occ.last30DaysCount, 2);
+    assert.equal(occ.allTimeCount, 2);
+    assert.equal(occ.totalR, -2);
+
+    const series = buildWeeklyMistakeSeries({
+      trades,
+      linkedMistakeTags: ["early entry"],
+      timezone: "Africa/Nairobi",
+      weeksCount: 4,
+      now,
+    });
+    assert.equal(series.length, 4);
+    // Nov 23..29 week has l2 (1 early entry) + l3 (revenge trade + early entry = 2 total, 1 linked)
+    const nov23Week = series.find((w) => w.weekStartKey === "2026-11-23");
+    assert.equal(nov23Week?.totalCount, 3);
+    assert.equal(nov23Week?.linkedCount, 2);
   });
 });

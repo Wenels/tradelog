@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
 import {
+  DEFAULT_MISTAKE_TAGS,
   DEFAULT_PIP_SIZES,
   ensureUserSettings,
 } from "@/lib/supabase/ensure-user-settings";
@@ -49,6 +50,9 @@ export default async function NewTradePage({ searchParams }: NewTradePageProps) 
       pipSizeMap={settings?.pip_size_per_symbol ?? DEFAULT_PIP_SIZES}
       maxRiskPerTradeUsd={
         settings ? Number(settings.max_risk_per_trade_usd) : 50
+      }
+      availableMistakeTags={
+        settings?.custom_mistake_tags ?? DEFAULT_MISTAKE_TAGS
       }
       prefill={{
         symbol: params.symbol,

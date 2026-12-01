@@ -2471,3 +2471,461 @@ export function analyzeStreaks(
     lossStreakDistribution: toDist(lossRunLengths),
   };
 }
+
+// ============================================================================
+// Phase 6: Psychology Analytics, Mistakes, Post-Loss Tilt & Weakness Tracking
+// ============================================================================
+
+export const PSYCHOLOGY_TRADE_SELECT_COLS =
+  "id, symbol, direction, open_time, close_time, pnl_usd, risk_usd, r_multiple, session, entry_type, mental_state_before, emotion_tags_before, emotion_tags_after, mistake_tags, followed_plan, is_sample";
+
+export const EMOTIONS_BEFORE_OPTIONS = [
+  "calm",
+  "confident",
+  "anxious",
+  "impatient",
+  "FOMO",
+  "angry",
+  "bored",
+  "overconfident",
+  "tired",
+  "distracted",
+] as const;
+
+export const EMOTIONS_AFTER_OPTIONS = [
+  "relieved",
+  "happy",
+  "frustrated",
+  "regretful",
+  "angry",
+  "greedy",
+  "fearful",
+  "neutral",
+] as const;
+
+export const MENTAL_STATE_LABELS: Record<number, string> = {
+  1: "1 · Calm & Focused",
+  2: "2 · Steady",
+  3: "3 · Neutral / Alert",
+  4: "4 · Tense / Distracted",
+  5: "5 · Anxious / Impatient",
+};
+
+export type PsychologyTradeInput = DashboardTradeInput & {
+  mental_state_before: number | null;
+  emotion_tags_before: string[];
+  emotion_tags_after: string[];
+  mistake_tags: string[];
+  followed_plan: boolean;
+};
+
+export type ClosedPsychologyTrade = PsychologyTradeInput & {
+  close_time: string;
+  pnl_usd: number;
+};
+
+export type AfterLossesBucketRow = GroupPerformanceMetrics & {
+  mistakeRatePercent: number | null;
+  brokePlanCount: number;
+};
+
+export type MentalStateTrendPoint = {
+  index: number;
+  id: string;
+  dateKey: string;
+  symbol: string;
+  mentalState: number;
+  rMultiple: number | null;
+  pnlUsd: number;
+  hadMistake: boolean;
+};
+
+export type MentalStateAnalysis = {
+  byLevel: GroupPerformanceMetrics[];
+  trend: MentalStateTrendPoint[];
+  avgMentalState: number | null;
+  calmWinRatePercent: number | null; // levels 1-2
+  stressedWinRatePercent: number | null; // levels 4-5
+};
+
+export type MistakeOccurrenceSummary = {
+  mistakeTag: string;
+  last7DaysCount: number;
+  last30DaysCount: number;
+  allTimeCount: number;
+  totalR: number;
+  netPnlUsd: number;
+};
+
+export type WeeklyMistakePoint = {
+  weekStartKey: string;
+  weekLabel: string;
+  totalCount: number;
+  linkedCount: number;
+};
+
+function expandByTag(
+  closedTrades: readonly ClosedPsychologyTrade[],
+  getTags: (t: ClosedPsychologyTrade) => readonly string[],
+  fallbackEmptyLabel: string | null,
+  threshold: number
+): GroupPerformanceMetrics[] {
+  const buckets = new Map<string, ClosedPsychologyTrade[]>();
+  for (const trade of closedTrades) {
+    const rawTags = getTags(trade)
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    const uniqueTags = Array.from(new Set(rawTags));
+    if (uniqueTags.length === 0) {
+      if (fallbackEmptyLabel) {
+        const list = buckets.get(fallbackEmptyLabel) ?? [];
+        list.push(trade);
+        buckets.set(fallbackEmptyLabel, list);
+      }
+      continue;
+    }
+    for (const tag of uniqueTags) {
+      const list = buckets.get(tag) ?? [];
+      list.push(trade);
+      buckets.set(tag, list);
+    }
+  }
+
+  return Array.from(buckets.entries()).map(([tag, list]) =>
+    computeGroupMetrics(list, tag, tag, threshold)
+  );
+}
+
+/**
+ * Analyzes win rate, average R, and net P&L grouped by pre-entry emotion tags.
+ */
+export function analyzeEmotionsBefore(
+  closedTrades: readonly ClosedPsychologyTrade[],
+  breakevenThresholdUsd: number = DEFAULT_BREAKEVEN_USD
+): GroupPerformanceMetrics[] {
+  return expandByTag(
+    closedTrades,
+    (t) => t.emotion_tags_before ?? [],
+    "Untagged",
+    breakevenThresholdUsd
+  ).sort((a, b) => {
+    if (a.key === "Untagged") return 1;
+    if (b.key === "Untagged") return -1;
+    if (b.count !== a.count) return b.count - a.count;
+    return a.key.localeCompare(b.key);
+  });
+}
+
+/**
+ * Computes total R lost, dollar cost, and frequency per mistake tag,
+ * sorted with the costliest mistakes (lowest total R) first.
+ */
+export function analyzeMistakeCosts(
+  closedTrades: readonly ClosedPsychologyTrade[],
+  breakevenThresholdUsd: number = DEFAULT_BREAKEVEN_USD
+): {
+  byMistake: GroupPerformanceMetrics[];
+  cleanTradesCount: number;
+  mistakeTradesCount: number;
+  cleanMetrics: GroupPerformanceMetrics;
+  mistakeMetrics: GroupPerformanceMetrics;
+} {
+  const cleanTrades = closedTrades.filter(
+    (t) => (t.mistake_tags ?? []).filter((s) => s.trim().length > 0).length === 0
+  );
+  const mistakeTrades = closedTrades.filter(
+    (t) => (t.mistake_tags ?? []).filter((s) => s.trim().length > 0).length > 0
+  );
+
+  const byMistake = expandByTag(
+    closedTrades,
+    (t) => t.mistake_tags ?? [],
+    null,
+    breakevenThresholdUsd
+  ).sort((a, b) => {
+    if (a.totalR !== b.totalR) return a.totalR - b.totalR;
+    if (a.netPnlUsd !== b.netPnlUsd) return a.netPnlUsd - b.netPnlUsd;
+    return b.count - a.count;
+  });
+
+  return {
+    byMistake,
+    cleanTradesCount: cleanTrades.length,
+    mistakeTradesCount: mistakeTrades.length,
+    cleanMetrics: computeGroupMetrics(
+      cleanTrades,
+      "clean",
+      "Clean Execution (0 Mistakes)",
+      breakevenThresholdUsd
+    ),
+    mistakeMetrics: computeGroupMetrics(
+      mistakeTrades,
+      "mistakes",
+      "Trades With Mistakes",
+      breakevenThresholdUsd
+    ),
+  };
+}
+
+/**
+ * Evaluates tilt/revenge behavior: performance on trades entered immediately after
+ * 0 prior losses vs 1 loss vs 2+ consecutive losses across the account's closed sequence.
+ */
+export function analyzeAfterConsecutiveLosses(
+  allAccountClosedTrades: readonly ClosedPsychologyTrade[],
+  options?: {
+    inRangeIds?: ReadonlySet<string>;
+    breakevenThresholdUsd?: number;
+  }
+): AfterLossesBucketRow[] {
+  const threshold = options?.breakevenThresholdUsd ?? DEFAULT_BREAKEVEN_USD;
+  const inRangeIds = options?.inRangeIds;
+  const ordered = sortClosedTradesAscending(allAccountClosedTrades);
+
+  const buckets: Record<
+    "zero" | "one" | "two_plus",
+    ClosedPsychologyTrade[]
+  > = {
+    zero: [],
+    one: [],
+    two_plus: [],
+  };
+
+  let consecutiveLosses = 0;
+
+  for (const trade of ordered) {
+    const includeThis = !inRangeIds || inRangeIds.has(trade.id);
+    if (includeThis) {
+      if (consecutiveLosses === 0) buckets.zero.push(trade);
+      else if (consecutiveLosses === 1) buckets.one.push(trade);
+      else buckets.two_plus.push(trade);
+    }
+
+    const outcome = classifyTradeOutcome(trade.pnl_usd, threshold);
+    if (outcome === "loss") {
+      consecutiveLosses += 1;
+    } else {
+      consecutiveLosses = 0;
+    }
+  }
+
+  const specs: Array<{
+    key: "zero" | "one" | "two_plus";
+    label: string;
+  }> = [
+    { key: "zero", label: "After Win / BE (0 Prior Losses)" },
+    { key: "one", label: "After 1 Loss" },
+    { key: "two_plus", label: "After 2+ Consecutive Losses" },
+  ];
+
+  return specs.map(({ key, label }) => {
+    const subset = buckets[key];
+    const base = computeGroupMetrics(subset, key, label, threshold);
+    const mistakeCount = subset.filter(
+      (t) => (t.mistake_tags ?? []).filter((s) => s.trim().length > 0).length > 0
+    ).length;
+    const brokePlanCount = subset.filter((t) => !t.followed_plan).length;
+    return {
+      ...base,
+      mistakeRatePercent:
+        subset.length > 0 ? roundTo((mistakeCount / subset.length) * 100, 1) : null,
+      brokePlanCount,
+    };
+  });
+}
+
+/**
+ * Analyzes mental_state_before (1..5) performance and trend over time.
+ */
+export function analyzeMentalState(
+  closedTrades: readonly ClosedPsychologyTrade[],
+  options: {
+    timezone: string;
+    breakevenThresholdUsd?: number;
+  }
+): MentalStateAnalysis {
+  const tz = resolveTimezone(options.timezone);
+  const threshold = options.breakevenThresholdUsd ?? DEFAULT_BREAKEVEN_USD;
+  const ordered = sortClosedTradesAscending(closedTrades);
+
+  const byLevelBuckets = new Map<number, ClosedPsychologyTrade[]>();
+  const calmTrades: ClosedPsychologyTrade[] = [];
+  const stressedTrades: ClosedPsychologyTrade[] = [];
+  const trend: MentalStateTrendPoint[] = [];
+
+  for (const trade of ordered) {
+    const ms = trade.mental_state_before;
+    if (ms == null || !Number.isInteger(ms) || ms < 1 || ms > 5) {
+      continue;
+    }
+    const list = byLevelBuckets.get(ms) ?? [];
+    list.push(trade);
+    byLevelBuckets.set(ms, list);
+
+    if (ms <= 2) calmTrades.push(trade);
+    else if (ms >= 4) stressedTrades.push(trade);
+
+    trend.push({
+      index: trend.length + 1,
+      id: trade.id,
+      dateKey: formatDateKeyInTimezone(trade.close_time, tz),
+      symbol: trade.symbol,
+      mentalState: ms,
+      rMultiple: getTradeValidR(trade),
+      pnlUsd: roundTo(trade.pnl_usd, 2),
+      hadMistake:
+        (trade.mistake_tags ?? []).filter((s) => s.trim().length > 0).length > 0,
+    });
+  }
+
+  const byLevel: GroupPerformanceMetrics[] = [1, 2, 3, 4, 5].map((lvl) =>
+    computeGroupMetrics(
+      byLevelBuckets.get(lvl) ?? [],
+      String(lvl),
+      MENTAL_STATE_LABELS[lvl] ?? `Level ${lvl}`,
+      threshold
+    )
+  );
+
+  const avgMentalState =
+    trend.length > 0
+      ? roundTo(
+          trend.reduce((sum, pt) => sum + pt.mentalState, 0) / trend.length,
+          2
+        )
+      : null;
+
+  const calmSummary = computeGroupMetrics(calmTrades, "calm", "Calm (1-2)", threshold);
+  const stressedSummary = computeGroupMetrics(
+    stressedTrades,
+    "stressed",
+    "Stressed (4-5)",
+    threshold
+  );
+
+  return {
+    byLevel,
+    trend,
+    avgMentalState,
+    calmWinRatePercent: calmSummary.winRatePercent,
+    stressedWinRatePercent: stressedSummary.winRatePercent,
+  };
+}
+
+/**
+ * Counts mistake occurrences matching a linked mistake tag across 7d, 30d, and all time.
+ */
+export function countMistakeOccurrences(params: {
+  trades: readonly ClosedPsychologyTrade[];
+  mistakeTag: string;
+  timezone: string;
+  now?: Date;
+}): MistakeOccurrenceSummary {
+  const { trades, mistakeTag, timezone, now = new Date() } = params;
+  const target = mistakeTag.trim().toLowerCase();
+  const tz = resolveTimezone(timezone);
+  const todayKey = getTodayDateKeyInTimezone(tz, now);
+  const start7d = addDaysToDateKey(todayKey, -6);
+  const start30d = addDaysToDateKey(todayKey, -29);
+
+  let last7DaysCount = 0;
+  let last30DaysCount = 0;
+  let allTimeCount = 0;
+  let totalR = 0;
+  let netPnlUsd = 0;
+
+  for (const trade of trades) {
+    const matched = (trade.mistake_tags ?? []).some(
+      (tag) => tag.trim().toLowerCase() === target
+    );
+    if (!matched) continue;
+
+    allTimeCount += 1;
+    netPnlUsd += trade.pnl_usd;
+    const r = getTradeValidR(trade);
+    if (r != null) totalR += r;
+
+    const dateKey = formatDateKeyInTimezone(trade.close_time, tz);
+    if (dateKey && dateKey >= start30d && dateKey <= todayKey) {
+      last30DaysCount += 1;
+      if (dateKey >= start7d) {
+        last7DaysCount += 1;
+      }
+    }
+  }
+
+  return {
+    mistakeTag,
+    last7DaysCount,
+    last30DaysCount,
+    allTimeCount,
+    totalR: roundTo(totalR, 2),
+    netPnlUsd: roundTo(netPnlUsd, 2),
+  };
+}
+
+/**
+ * Builds an N-week series (Monday-Sunday in local timezone) showing total mistake
+ * occurrences and linked-weakness occurrences per week for progress tracking.
+ */
+export function buildWeeklyMistakeSeries(params: {
+  trades: readonly ClosedPsychologyTrade[];
+  linkedMistakeTags?: readonly string[];
+  timezone: string;
+  weeksCount?: number;
+  now?: Date;
+}): WeeklyMistakePoint[] {
+  const {
+    trades,
+    linkedMistakeTags = [],
+    timezone,
+    weeksCount = 8,
+    now = new Date(),
+  } = params;
+  const tz = resolveTimezone(timezone);
+  const todayKey = getTodayDateKeyInTimezone(tz, now);
+  const parsed = parseDateKey(todayKey);
+  if (!parsed) return [];
+
+  const todayUtc = new Date(Date.UTC(parsed.year, parsed.month - 1, parsed.day));
+  const offsetFromMonday = (todayUtc.getUTCDay() + 6) % 7;
+  const currentMondayKey = addDaysToDateKey(todayKey, -offsetFromMonday);
+
+  const linkedSet = new Set(
+    linkedMistakeTags.map((t) => t.trim().toLowerCase()).filter(Boolean)
+  );
+
+  const weeks: WeeklyMistakePoint[] = [];
+  for (let i = weeksCount - 1; i >= 0; i--) {
+    const wkStart = addDaysToDateKey(currentMondayKey, -i * 7);
+    const wkEnd = addDaysToDateKey(wkStart, 6);
+    const startParsed = parseDateKey(wkStart);
+    const weekLabel = startParsed
+      ? `${String(startParsed.month).padStart(2, "0")}/${String(startParsed.day).padStart(2, "0")}`
+      : wkStart;
+
+    let totalCount = 0;
+    let linkedCount = 0;
+    for (const trade of trades) {
+      const dateKey = formatDateKeyInTimezone(trade.close_time, tz);
+      if (!dateKey || dateKey < wkStart || dateKey > wkEnd) continue;
+
+      const tags = (trade.mistake_tags ?? [])
+        .map((t) => t.trim())
+        .filter((t) => t.length > 0);
+      totalCount += tags.length;
+      if (linkedSet.size > 0) {
+        linkedCount += tags.filter((t) => linkedSet.has(t.toLowerCase())).length;
+      }
+    }
+
+    weeks.push({
+      weekStartKey: wkStart,
+      weekLabel,
+      totalCount,
+      linkedCount,
+    });
+  }
+
+  return weeks;
+}
