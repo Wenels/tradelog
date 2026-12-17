@@ -7,6 +7,7 @@ import {
   type ClosedAnalyticsTrade,
   type HeatmapCell,
 } from "@/lib/trading/calculations";
+import { CollapsibleSection } from "@/components/ui/collapsible-section";
 
 type TimeHeatmapSectionProps = {
   closedTrades: ClosedAnalyticsTrade[];
@@ -69,49 +70,44 @@ export function TimeHeatmapSection({
     [heatmap.byHour]
   );
 
+  const timeToggle = (
+    <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-xs">
+      <button
+        type="button"
+        onClick={() => setTimeSource("open_time")}
+        className={`rounded-md px-3 py-1 font-medium transition ${
+          timeSource === "open_time"
+            ? "bg-emerald-500/20 text-emerald-300"
+            : "text-zinc-400 hover:text-zinc-200"
+        }`}
+      >
+        Entry Time
+      </button>
+      <button
+        type="button"
+        onClick={() => setTimeSource("close_time")}
+        className={`rounded-md px-3 py-1 font-medium transition ${
+          timeSource === "close_time"
+            ? "bg-emerald-500/20 text-emerald-300"
+            : "text-zinc-400 hover:text-zinc-200"
+        }`}
+      >
+        Close Time
+      </button>
+    </div>
+  );
+
   return (
-    <section className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <Clock className="h-4 w-4 text-emerald-400" />
-          <div>
-            <h3 className="text-sm font-semibold text-zinc-100">
-              Day of Week &amp; Hour of Day Heatmap
-            </h3>
-            <p className="text-xs text-zinc-500">
-              Local timezone: {timezone} · Shows net P&amp;L and trade count per slot
-            </p>
-          </div>
-        </div>
-
-        <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-xs">
-          <button
-            type="button"
-            onClick={() => setTimeSource("open_time")}
-            className={`rounded-md px-3 py-1 font-medium transition ${
-              timeSource === "open_time"
-                ? "bg-emerald-500/20 text-emerald-300"
-                : "text-zinc-400 hover:text-zinc-200"
-            }`}
-          >
-            Entry Time
-          </button>
-          <button
-            type="button"
-            onClick={() => setTimeSource("close_time")}
-            className={`rounded-md px-3 py-1 font-medium transition ${
-              timeSource === "close_time"
-                ? "bg-emerald-500/20 text-emerald-300"
-                : "text-zinc-400 hover:text-zinc-200"
-            }`}
-          >
-            Close Time
-          </button>
-        </div>
-      </div>
-
+    <CollapsibleSection
+      title="Day of Week & Hour of Day Heatmap"
+      subtitle={`Local timezone: ${timezone} · Shows net P&L and trade count per slot`}
+      icon={<Clock className="h-4 w-4 text-emerald-400" />}
+      storageKey="tradelog:analytics:heatmap"
+      defaultOpen
+      headerActions={timeToggle}
+    >
       {/* Day of week summary cards */}
-      <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
         {heatmap.byWeekday.map((day) => (
           <div
             key={day.label}
@@ -226,6 +222,6 @@ export function TimeHeatmapSection({
           </div>
         </div>
       )}
-    </section>
+    </CollapsibleSection>
   );
 }

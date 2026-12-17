@@ -18,6 +18,7 @@ import {
 import type { JournalEntryRow, JournalEntryType } from "@/types/database";
 import { createClient } from "@/lib/supabase/client";
 import { getTodayDateKeyInTimezone } from "@/lib/trading/calculations";
+import { CollapsibleSection } from "@/components/ui/collapsible-section";
 
 type JournalClientProps = {
   userId: string;
@@ -361,13 +362,18 @@ export function JournalClient({
       )}
 
       {/* Guided Writing Prompts Bar */}
-      <div className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-4">
-        <div className="mb-2.5 flex items-center gap-2">
-          <Sparkles className="h-4 w-4 text-emerald-400" />
-          <span className="text-xs font-semibold text-zinc-200">
-            Guided Writing Prompts (click to pre-fill editor)
+      <CollapsibleSection
+        title="Guided Writing Prompts"
+        subtitle="Click any prompt to pre-fill a structured reflection in the editor"
+        icon={<Sparkles className="h-4 w-4 text-emerald-400" />}
+        storageKey="tradelog:journal:prompts"
+        defaultOpen
+        summary={
+          <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-400">
+            {WRITING_PROMPTS.length} templates
           </span>
-        </div>
+        }
+      >
         <div className="flex flex-wrap gap-2">
           {WRITING_PROMPTS.map((prompt) => (
             <button
@@ -380,7 +386,7 @@ export function JournalClient({
             </button>
           ))}
         </div>
-      </div>
+      </CollapsibleSection>
 
       {/* Editor / Composer */}
       {showForm && (
@@ -491,14 +497,13 @@ export function JournalClient({
       <div className="grid gap-6 lg:grid-cols-[320px_1fr]">
         {/* Left: Compact Calendar View */}
         <aside className="space-y-4">
-          <div className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-4">
-            <div className="mb-3 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                <CalendarIcon className="h-4 w-4 text-emerald-400" />
-                <span className="text-xs font-semibold text-zinc-100">
-                  {monthLabel}
-                </span>
-              </div>
+          <CollapsibleSection
+            title={monthLabel}
+            icon={<CalendarIcon className="h-4 w-4 text-emerald-400" />}
+            storageKey="tradelog:journal:calendar"
+            defaultOpen
+            contentClassName="border-t border-zinc-800/70 p-4"
+            headerActions={
               <div className="flex items-center gap-1">
                 <button
                   type="button"
@@ -527,7 +532,8 @@ export function JournalClient({
                   <ChevronRight className="h-4 w-4" />
                 </button>
               </div>
-            </div>
+            }
+          >
 
             <div className="grid grid-cols-7 gap-1 text-center text-[10px] font-medium text-zinc-500">
               {["M", "T", "W", "T", "F", "S", "S"].map((d, idx) => (
@@ -588,7 +594,7 @@ export function JournalClient({
                 </div>
               </div>
             )}
-          </div>
+          </CollapsibleSection>
         </aside>
 
         {/* Right: Search/Filter Bar + Entries */}

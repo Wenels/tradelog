@@ -6,6 +6,8 @@ import Link from "next/link";
 import {
   ArrowLeft,
   CheckCircle2,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Edit3,
   Loader2,
   Trash2,
@@ -19,6 +21,17 @@ import { getPipSize } from "@/lib/trading/calculations";
 import { deleteAllScreenshotsForTrade } from "@/lib/screenshots/storage";
 import { ScreenshotGallery } from "@/components/screenshots/screenshot-gallery";
 import { ScreenshotUploader } from "@/components/screenshots/screenshot-uploader";
+import { CollapsibleSection } from "@/components/ui/collapsible-section";
+import { setPersistedBooleans } from "@/lib/ui/use-persisted-state";
+
+const DETAIL_SECTION_KEYS = [
+  "tradelog:detail:execution",
+  "tradelog:detail:context",
+  "tradelog:detail:management",
+  "tradelog:detail:checklist",
+  "tradelog:detail:psychology",
+  "tradelog:detail:screenshots",
+] as const;
 
 type TradeDetailViewProps = {
   trade: TradeRow;
@@ -204,7 +217,33 @@ export function TradeDetailView({ trade, account, pipSizeMap, userId }: TradeDet
           )}
         </div>
 
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              const updates: Record<string, boolean> = {};
+              for (const k of DETAIL_SECTION_KEYS) updates[k] = true;
+              setPersistedBooleans(updates);
+            }}
+            title="Expand all sections"
+            className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-2 text-xs text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200"
+          >
+            <ChevronsUpDown className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Expand All</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const updates: Record<string, boolean> = {};
+              for (const k of DETAIL_SECTION_KEYS) updates[k] = false;
+              setPersistedBooleans(updates);
+            }}
+            title="Collapse all sections"
+            className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-2 text-xs text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200"
+          >
+            <ChevronsDownUp className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Collapse All</span>
+          </button>
           <Link
             href={`/trades/${trade.id}/edit`}
             className="inline-flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100"
@@ -276,9 +315,17 @@ export function TradeDetailView({ trade, account, pipSizeMap, userId }: TradeDet
 
       <div className="grid gap-6 lg:grid-cols-2">
         {/* Execution */}
-        <div className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5">
-          <h2 className="text-sm font-semibold text-zinc-100">Execution</h2>
-          <div className="mt-3">
+        <CollapsibleSection
+          title="Execution"
+          storageKey="tradelog:detail:execution"
+          defaultOpen
+          summary={
+            <span className="rounded-full bg-zinc-800 px-2 py-0.5 font-mono text-[11px] text-zinc-300">
+              {Number(trade.lot_size).toFixed(2)} lots
+            </span>
+          }
+        >
+          <div>
             <FieldRow label="Lot Size" value={`${Number(trade.lot_size).toFixed(2)}`} mono />
             <FieldRow label="Entry Price" value={trade.entry_price} mono />
             <FieldRow label="Stop Loss" value={trade.stop_loss ?? "—"} mono />
@@ -298,12 +345,27 @@ export function TradeDetailView({ trade, account, pipSizeMap, userId }: TradeDet
               mono
             />
           </div>
-        </div>
+        </CollapsibleSection>
 
         {/* System Context */}
-        <div className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5">
-          <h2 className="text-sm font-semibold text-zinc-100">System Context</h2>
-          <div className="mt-3">
+        <CollapsibleSection
+          title="System Context"
+          storageKey="tradelog:detail:context"
+          defaultOpen
+          summary={
+            <>
+              <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-300">
+                {trade.entry_type ?? "Untagged"}
+              </span>
+              {trade.session && (
+                <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-300">
+                  {trade.session}
+                </span>
+              )}
+            </>
+          }
+        >
+          <div>
             <FieldRow
               label="Session"
               value={trade.session ?? <span className="text-amber-400 text-xs">Untagged</span>}
@@ -351,12 +413,26 @@ export function TradeDetailView({ trade, account, pipSizeMap, userId }: TradeDet
               value={trade.liquidity_target ? "Yes" : "No"}
             />
           </div>
-        </div>
+        </CollapsibleSection>
 
         {/* Management */}
-        <div className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5">
-          <h2 className="text-sm font-semibold text-zinc-100">Trade Management</h2>
-          <div className="mt-3 space-y-2">
+        <CollapsibleSection
+          title="Trade Management"
+          storageKey="tradelog:detail:management"
+          defaultOpen
+          summary={
+            <span
+              className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                trade.followed_plan
+                  ? "bg-emerald-500/15 text-emerald-300"
+                  : "bg-zinc-800 text-zinc-400"
+              }`}
+            >
+              {trade.followed_plan ? "Followed Plan" : "Broke Plan"}
+            </span>
+          }
+        >
+          <div className="space-y-2">
             {[
               { label: "Moved SL to Breakeven", value: trade.be_hit },
               { label: "Partial Taken (~100 pips)", value: trade.partial_taken },
@@ -373,12 +449,14 @@ export function TradeDetailView({ trade, account, pipSizeMap, userId }: TradeDet
               </div>
             ))}
           </div>
-        </div>
+        </CollapsibleSection>
 
         {/* Checklist */}
-        <div className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-zinc-100">Pre-Trade Checklist</h2>
+        <CollapsibleSection
+          title="Pre-Trade Checklist"
+          storageKey="tradelog:detail:checklist"
+          defaultOpen
+          summary={
             <span
               className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
                 trade.checklist_passed
@@ -388,8 +466,9 @@ export function TradeDetailView({ trade, account, pipSizeMap, userId }: TradeDet
             >
               {trade.checklist_passed ? "Passed" : "Incomplete"}
             </span>
-          </div>
-          <div className="mt-3 space-y-2">
+          }
+        >
+          <div className="space-y-2">
             {Object.entries({
               htf_bias_confirmed: "4H bias confirmed",
               m15_bos: "15M Break of Structure",
@@ -412,7 +491,7 @@ export function TradeDetailView({ trade, account, pipSizeMap, userId }: TradeDet
               );
             })}
           </div>
-        </div>
+        </CollapsibleSection>
       </div>
 
       {/* Tags & Notes */}
@@ -424,9 +503,26 @@ export function TradeDetailView({ trade, account, pipSizeMap, userId }: TradeDet
         trade.mistake_explanation ||
         trade.lesson_learned ||
         trade.notes) && (
-        <div className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5">
-          <h2 className="text-sm font-semibold text-zinc-100">Psychology &amp; Notes</h2>
-          <div className="mt-3 space-y-3">
+        <CollapsibleSection
+          title="Psychology & Notes"
+          storageKey="tradelog:detail:psychology"
+          defaultOpen
+          summary={
+            <>
+              {trade.mental_state_before != null && (
+                <span className="rounded-full bg-zinc-800 px-2 py-0.5 font-mono text-[11px] text-zinc-300">
+                  State {trade.mental_state_before}/5
+                </span>
+              )}
+              {trade.mistake_tags.length > 0 && (
+                <span className="rounded-full bg-rose-500/15 px-2 py-0.5 text-[11px] text-rose-300">
+                  {trade.mistake_tags.length} mistake{trade.mistake_tags.length === 1 ? "" : "s"}
+                </span>
+              )}
+            </>
+          }
+        >
+          <div className="space-y-3">
             {trade.mental_state_before != null && (
               <div>
                 <p className="mb-1 text-xs text-zinc-500">Mental State Before Entry</p>
@@ -492,13 +588,16 @@ export function TradeDetailView({ trade, account, pipSizeMap, userId }: TradeDet
               </div>
             )}
           </div>
-        </div>
+        </CollapsibleSection>
       )}
 
       {/* Screenshots */}
-      <div className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5">
-        <h2 className="mb-4 text-sm font-semibold text-zinc-200">Screenshots</h2>
-
+      <CollapsibleSection
+        title="Screenshots"
+        subtitle="Click any screenshot to zoom, inspect, or paste new ones below"
+        storageKey="tradelog:detail:screenshots"
+        defaultOpen
+      >
         {/* Gallery */}
         <ScreenshotGallery
           tradeId={trade.id}
@@ -519,8 +618,9 @@ export function TradeDetailView({ trade, account, pipSizeMap, userId }: TradeDet
             />
           ) : (
             <p className="text-sm text-zinc-500">Loading…</p>
-          )}        </div>
-      </div>
+          )}
+        </div>
+      </CollapsibleSection>
     </div>
   );
 }

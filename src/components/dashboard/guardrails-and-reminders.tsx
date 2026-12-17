@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import type { RuleToRememberRow, WeaknessRow } from "@/types/database";
 import type { GuardrailEvaluation } from "@/lib/trading/calculations";
+import { CollapsibleSection } from "@/components/ui/collapsible-section";
 
 type GuardrailBannersProps = {
   guardrails: GuardrailEvaluation;
@@ -143,60 +144,57 @@ export function PreTradeReminderPanel({
   maxDailyLossUsd,
   maxTradesPerDay,
 }: PreTradeReminderPanelProps) {
+  const statusBadges = (
+    <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+      <span
+        className={`rounded-md border px-2 py-0.5 ${
+          guardrails.tradesPerDayBreached
+            ? "border-rose-500/40 bg-rose-500/10 text-rose-300"
+            : guardrails.tradesPerDayReached
+            ? "border-amber-500/40 bg-amber-500/10 text-amber-300"
+            : "border-zinc-800 bg-zinc-950 text-zinc-300"
+        }`}
+      >
+        Trades today: {guardrails.todayTradeCount}/{maxTradesPerDay}
+      </span>
+      <span
+        className={`rounded-md border px-2 py-0.5 ${
+          guardrails.dailyLossBreached
+            ? "border-rose-500/40 bg-rose-500/10 text-rose-300"
+            : guardrails.dailyLossReached
+            ? "border-amber-500/40 bg-amber-500/10 text-amber-300"
+            : "border-zinc-800 bg-zinc-950 text-zinc-300"
+        }`}
+      >
+        Today P&amp;L:{" "}
+        {guardrails.todayClosedPnlUsd > 0
+          ? "+"
+          : guardrails.todayClosedPnlUsd < 0
+          ? "-"
+          : ""}
+        ${Math.abs(guardrails.todayClosedPnlUsd).toFixed(2)} (max -$
+        {maxDailyLossUsd.toFixed(0)})
+      </span>
+      <span
+        className={`rounded-md border px-2 py-0.5 ${
+          guardrails.riskPerTradeBreached
+            ? "border-rose-500/40 bg-rose-500/10 text-rose-300"
+            : "border-zinc-800 bg-zinc-950 text-zinc-300"
+        }`}
+      >
+        Max risk/trade: ${maxRiskPerTradeUsd.toFixed(0)}
+      </span>
+    </div>
+  );
+
   return (
-    <section className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h2 className="text-sm font-semibold text-zinc-100">
-            Pre-Trade Reminder &amp; Today&apos;s Guardrails
-          </h2>
-          <p className="text-xs text-zinc-500">
-            Read your top active rules and watch your top weakness before clicking Buy or Sell
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-3 font-mono text-[11px]">
-          <span
-            className={`rounded-md border px-2 py-1 ${
-              guardrails.tradesPerDayBreached
-                ? "border-rose-500/40 bg-rose-500/10 text-rose-300"
-                : guardrails.tradesPerDayReached
-                ? "border-amber-500/40 bg-amber-500/10 text-amber-300"
-                : "border-zinc-800 bg-zinc-950 text-zinc-300"
-            }`}
-          >
-            Trades today: {guardrails.todayTradeCount}/{maxTradesPerDay}
-          </span>
-          <span
-            className={`rounded-md border px-2 py-1 ${
-              guardrails.dailyLossBreached
-                ? "border-rose-500/40 bg-rose-500/10 text-rose-300"
-                : guardrails.dailyLossReached
-                ? "border-amber-500/40 bg-amber-500/10 text-amber-300"
-                : "border-zinc-800 bg-zinc-950 text-zinc-300"
-            }`}
-          >
-            Today P&amp;L:{" "}
-            {guardrails.todayClosedPnlUsd > 0
-              ? "+"
-              : guardrails.todayClosedPnlUsd < 0
-              ? "-"
-              : ""}
-            ${Math.abs(guardrails.todayClosedPnlUsd).toFixed(2)} (max -$
-            {maxDailyLossUsd.toFixed(0)})
-          </span>
-          <span
-            className={`rounded-md border px-2 py-1 ${
-              guardrails.riskPerTradeBreached
-                ? "border-rose-500/40 bg-rose-500/10 text-rose-300"
-                : "border-zinc-800 bg-zinc-950 text-zinc-300"
-            }`}
-          >
-            Max risk/trade: ${maxRiskPerTradeUsd.toFixed(0)}
-          </span>
-        </div>
-      </div>
-
+    <CollapsibleSection
+      title="Pre-Trade Reminder & Today's Guardrails"
+      subtitle="Read your top active rules and watch your top weakness before clicking Buy or Sell"
+      storageKey="tradelog:dash:reminders"
+      defaultOpen
+      headerActions={statusBadges}
+    >
       <div className="grid gap-4 lg:grid-cols-2">
         {/* Top 3 Active Rules */}
         <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/60 p-4">
@@ -300,6 +298,6 @@ export function PreTradeReminderPanel({
           )}
         </div>
       </div>
-    </section>
+    </CollapsibleSection>
   );
 }

@@ -268,6 +268,42 @@ export function TradesTable({ trades, accounts, activeAccountId, thumbnailMap = 
     (t) => !t.session || !t.htf_bias || !t.entry_type
   ).length;
 
+  const activeFilterCount = [
+    filterAccount !== (activeAccountId ?? "all") && filterAccount !== "all",
+    filterEntryType !== "all",
+    filterSession !== "all",
+    filterBias !== "all",
+    filterResult !== "all",
+    filterMistakeTag !== "all",
+    filterEmotionTag !== "all",
+    filterUntagged,
+  ].filter(Boolean).length;
+
+  const filteredSummary = useMemo(() => {
+    let closed = 0;
+    let wins = 0;
+    let losses = 0;
+    let netPnl = 0;
+    let rSum = 0;
+    let rCount = 0;
+    for (const t of filtered) {
+      if (t.pnl_usd != null) {
+        closed += 1;
+        netPnl += t.pnl_usd;
+        if (t.pnl_usd > 0) wins += 1;
+        else if (t.pnl_usd < 0) losses += 1;
+      }
+      if (t.r_multiple != null && Number.isFinite(t.r_multiple)) {
+        rSum += t.r_multiple;
+        rCount += 1;
+      }
+    }
+    const decisive = wins + losses;
+    const winRate = decisive > 0 ? (wins / decisive) * 100 : null;
+    const avgR = rCount > 0 ? rSum / rCount : null;
+    return { closed, wins, losses, netPnl, winRate, avgR };
+  }, [filtered]);
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -345,15 +381,105 @@ export function TradesTable({ trades, accounts, activeAccountId, thumbnailMap = 
         <button
           type="button"
           onClick={() => setShowFilters((prev) => !prev)}
+          aria-expanded={showFilters}
           className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium transition ${
-            showFilters || filterEntryType !== "all" || filterSession !== "all" || filterBias !== "all" || filterResult !== "all" || filterMistakeTag !== "all" || filterEmotionTag !== "all" || filterUntagged
+            showFilters || activeFilterCount > 0
               ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-300"
               : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700"
           }`}
         >
           <Filter className="h-4 w-4" />
-          Filters
+          <span>Filters</span>
+          {activeFilterCount > 0 && (
+            <span className="rounded-full bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
+              {activeFilterCount}
+            </span>
+          )}
         </button>
+      </div>
+
+      {/* Quick 1-tap result chips + live filtered stats strip */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {[
+            { id: "all", label: "All" },
+            { id: "win", label: "Wins" },
+            { id: "loss", label: "Losses" },
+            { id: "be", label: "BE" },
+            { id: "open", label: "Open" },
+          ].map((chip) => {
+            const active = filterResult === chip.id && !filterUntagged;
+            return (
+              <button
+                key={chip.id}
+                type="button"
+                onClick={() => {
+                  setFilterResult(chip.id);
+                  if (chip.id === "all") setFilterUntagged(false);
+                }}
+                className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
+                  active
+                    ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
+                    : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
+                }`}
+              >
+                {chip.label}
+              </button>
+            );
+          })}
+          {untaggedCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setFilterUntagged((prev) => !prev)}
+              className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
+                filterUntagged
+                  ? "border-amber-500/60 bg-amber-500/15 text-amber-300"
+                  : "border-zinc-800 bg-zinc-950 text-amber-400/80 hover:border-amber-500/40"
+              }`}
+            >
+              Untagged ({untaggedCount})
+            </button>
+          )}
+        </div>
+
+        {filtered.length > 0 && (
+          <div className="flex flex-wrap items-center gap-3 rounded-lg border border-zinc-800/80 bg-zinc-900/40 px-3 py-1.5 font-mono text-xs">
+            <span className="text-zinc-400">
+              {filteredSummary.wins}W·{filteredSummary.losses}L
+            </span>
+            {filteredSummary.winRate != null && (
+              <span className="text-zinc-300">
+                {filteredSummary.winRate.toFixed(0)}% WR
+              </span>
+            )}
+            <span
+              className={
+                filteredSummary.netPnl > 0
+                  ? "font-semibold text-emerald-400"
+                  : filteredSummary.netPnl < 0
+                  ? "font-semibold text-rose-400"
+                  : "text-zinc-300"
+              }
+            >
+              {filteredSummary.netPnl > 0 ? "+" : filteredSummary.netPnl < 0 ? "-" : ""}$
+              {Math.abs(filteredSummary.netPnl).toFixed(2)}
+            </span>
+            {filteredSummary.avgR != null && (
+              <span
+                className={
+                  filteredSummary.avgR > 0
+                    ? "text-emerald-400"
+                    : filteredSummary.avgR < 0
+                    ? "text-rose-400"
+                    : "text-zinc-300"
+                }
+              >
+                {filteredSummary.avgR > 0 ? "+" : ""}
+                {filteredSummary.avgR.toFixed(2)}R avg
+              </span>
+            )}
+          </div>
+        )}
       </div>
 
       {showFilters && (
@@ -511,8 +637,102 @@ export function TradesTable({ trades, accounts, activeAccountId, thumbnailMap = 
           )}
         </div>
       ) : (
-        <div className="overflow-x-auto rounded-xl border border-zinc-800/90">
-          <table className="w-full text-sm">
+        <>
+          {/* Mobile thumb-friendly card list */}
+          <div className="space-y-2.5 md:hidden">
+            {sorted.map((trade) => {
+              const isOpen = trade.pnl_usd == null;
+              const hasUntagged =
+                !trade.session || !trade.htf_bias || !trade.entry_type;
+
+              return (
+                <button
+                  key={trade.id}
+                  type="button"
+                  onClick={() => router.push(`/trades/${trade.id}`)}
+                  className={`block w-full rounded-xl border p-3.5 text-left transition active:scale-[0.99] ${
+                    hasUntagged
+                      ? "border-amber-500/40 bg-amber-500/5"
+                      : "border-zinc-800/90 bg-zinc-900/50 hover:border-zinc-700"
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2.5">
+                      {thumbnailMap[trade.id] ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={thumbnailMap[trade.id]}
+                          alt="Entry screenshot"
+                          className="h-10 w-14 shrink-0 rounded-md object-cover"
+                        />
+                      ) : null}
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-sm font-semibold text-zinc-100">
+                            {trade.symbol}
+                          </span>
+                          <span
+                            className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                              trade.direction === "buy"
+                                ? "bg-emerald-500/15 text-emerald-400"
+                                : "bg-rose-500/15 text-rose-400"
+                            }`}
+                          >
+                            {trade.direction.toUpperCase()}
+                          </span>
+                          <EntryTypePill type={trade.entry_type} />
+                        </div>
+                        <p className="mt-1 text-[11px] text-zinc-500">
+                          {formatDate(trade.open_time)} {formatTime(trade.open_time)}
+                          {trade.session ? ` · ${trade.session}` : ""}
+                          {` · ${Number(trade.lot_size).toFixed(2)} lots`}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="text-right">
+                      {isOpen ? (
+                        <span className="rounded-full border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-[10px] font-medium text-sky-300">
+                          OPEN
+                        </span>
+                      ) : (
+                        <>
+                          <div>
+                            <PnlBadge value={trade.pnl_usd} />
+                          </div>
+                          <div>
+                            <RBadge value={trade.r_multiple} />
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {(trade.mistake_tags.length > 0 || hasUntagged) && (
+                    <div className="mt-2.5 flex flex-wrap gap-1">
+                      {hasUntagged && (
+                        <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] text-amber-300">
+                          Needs tagging
+                        </span>
+                      )}
+                      {trade.mistake_tags.slice(0, 3).map((tag) => (
+                        <span
+                          key={tag}
+                          className="rounded-full border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-[10px] text-rose-300"
+                        >
+                          {tag}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Desktop table */}
+          <div className="hidden overflow-x-auto rounded-xl border border-zinc-800/90 md:block">
+            <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-zinc-800 bg-zinc-900/80 text-xs text-zinc-500">
                 <th className="w-12 px-2 py-3" aria-label="Thumbnail" />
@@ -673,6 +893,7 @@ export function TradesTable({ trades, accounts, activeAccountId, thumbnailMap = 
             </tbody>
           </table>
         </div>
+        </>
       )}
     </div>
   );

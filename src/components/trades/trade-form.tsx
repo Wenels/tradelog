@@ -9,6 +9,8 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Loader2,
   Save,
 } from "lucide-react";
@@ -47,6 +49,17 @@ import {
 import { DEFAULT_MISTAKE_TAGS } from "@/lib/supabase/ensure-user-settings";
 import { PositionSizeCalculator } from "@/components/calculator/position-size-calculator";
 import { GuardrailBanners } from "@/components/dashboard/guardrails-and-reminders";
+import { CollapsibleSection } from "@/components/ui/collapsible-section";
+import { setPersistedBooleans } from "@/lib/ui/use-persisted-state";
+
+const FORM_SECTION_KEYS = [
+  "tradelog:form:details",
+  "tradelog:form:context",
+  "tradelog:form:management",
+  "tradelog:form:checklist",
+  "tradelog:form:psychology",
+  "tradelog:form:notes",
+] as const;
 
 const COMMON_SYMBOLS = ["XAUUSD", "EURUSD", "GBPAUD"] as const;
 const SESSIONS: TradingSession[] = ["Asia", "London", "New York"];
@@ -435,6 +448,16 @@ export function TradeForm({
     }));
   }
 
+  function setAllChecklistItems(checked: boolean) {
+    setChecklistItems({
+      htf_bias_confirmed: checked,
+      m15_bos: checked,
+      zone_premium_discount: checked,
+      not_ranging: checked,
+      sl_at_invalidation: checked,
+    });
+  }
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setErrorMessage(null);
@@ -455,34 +478,41 @@ export function TradeForm({
     const closeIso = toIsoOrNull(closeTime);
 
     if (!normalizedSym) {
+      setPersistedBooleans({ "tradelog:form:details": true });
       setErrorMessage("Symbol is required.");
       return;
     }
     if (lot == null || lot <= 0) {
+      setPersistedBooleans({ "tradelog:form:details": true });
       setErrorMessage("Lot size must be greater than 0.");
       return;
     }
     if (!openIso) {
+      setPersistedBooleans({ "tradelog:form:details": true });
       setErrorMessage("Valid open time is required.");
       return;
     }
     if (entry == null || entry <= 0) {
+      setPersistedBooleans({ "tradelog:form:details": true });
       setErrorMessage("Entry price is required.");
       return;
     }
     if (sl == null || sl <= 0) {
+      setPersistedBooleans({ "tradelog:form:details": true });
       setErrorMessage(
         "Stop loss is required on manual trade entries (CSV imports may omit it)."
       );
       return;
     }
     if (!session || !htfBias || !entryType) {
+      setPersistedBooleans({ "tradelog:form:context": true });
       setErrorMessage(
         "Session, 4H Bias, and Entry Type are all required on manual trade entries."
       );
       return;
     }
     if (closeIso && new Date(closeIso).getTime() < new Date(openIso).getTime()) {
+      setPersistedBooleans({ "tradelog:form:details": true });
       setErrorMessage("Close time cannot be earlier than open time.");
       return;
     }
@@ -609,17 +639,45 @@ export function TradeForm({
           </p>
         </div>
 
-        <Link
-          href={
-            mode === "edit" && initialTrade
-              ? `/trades/${initialTrade.id}`
-              : "/trades"
-          }
-          className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" />
-          Cancel
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              const updates: Record<string, boolean> = {};
+              for (const k of FORM_SECTION_KEYS) updates[k] = true;
+              setPersistedBooleans(updates);
+            }}
+            title="Expand all form sections"
+            className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-2 text-xs text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200"
+          >
+            <ChevronsUpDown className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Expand All</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const updates: Record<string, boolean> = {};
+              for (const k of FORM_SECTION_KEYS) updates[k] = false;
+              setPersistedBooleans(updates);
+            }}
+            title="Collapse all form sections"
+            className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-2 text-xs text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200"
+          >
+            <ChevronsDownUp className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Collapse All</span>
+          </button>
+          <Link
+            href={
+              mode === "edit" && initialTrade
+                ? `/trades/${initialTrade.id}`
+                : "/trades"
+            }
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Cancel
+          </Link>
+        </div>
       </div>
 
       {/* Cooldown & Risk Guardrail Banners (live for selected account) */}
@@ -683,12 +741,33 @@ export function TradeForm({
 
       <form onSubmit={handleSubmit} className="space-y-6">
         {/* Section 1: Trade Details */}
-        <section className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5">
-          <h2 className="text-sm font-semibold text-zinc-100">
-            1. Trade Details
-          </h2>
-
-          <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <CollapsibleSection
+          title="1. Trade Details"
+          storageKey="tradelog:form:details"
+          defaultOpen
+          summary={
+            <>
+              <span className="rounded-full bg-zinc-800 px-2 py-0.5 font-mono text-[11px] text-zinc-200">
+                {normalizeSymbol(symbol) || "SYMBOL"} · {direction.toUpperCase()} · {lotSizeInput || "0"} lots
+              </span>
+              {calculations.rMultiple != null && (
+                <span
+                  className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold ${
+                    calculations.rMultiple > 0
+                      ? "bg-emerald-500/15 text-emerald-300"
+                      : calculations.rMultiple < 0
+                      ? "bg-rose-500/15 text-rose-300"
+                      : "bg-zinc-800 text-zinc-300"
+                  }`}
+                >
+                  {calculations.rMultiple > 0 ? "+" : ""}
+                  {calculations.rMultiple.toFixed(2)}R
+                </span>
+              )}
+            </>
+          }
+        >
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <div>
               <label
                 htmlFor="trade-account"
@@ -1096,15 +1175,20 @@ export function TradeForm({
                 </span>
               </div>
             )}
-        </section>
+        </CollapsibleSection>
 
         {/* Section 2: System Context (Required for manual entry) */}
-        <section className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5">
-          <h2 className="text-sm font-semibold text-zinc-100">
-            2. System Context *
-          </h2>
-
-          <div className="mt-4 grid gap-4 sm:grid-cols-3">
+        <CollapsibleSection
+          title="2. System Context *"
+          storageKey="tradelog:form:context"
+          defaultOpen
+          summary={
+            <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-300">
+              {session || "No session"} · {htfBias ? htfBias : "No bias"} · {entryType || "No setup"}
+            </span>
+          }
+        >
+          <div className="grid gap-4 sm:grid-cols-3">
             <div>
               <label
                 htmlFor="trade-session"
@@ -1223,14 +1307,26 @@ export function TradeForm({
               TP placed at a liquidity zone
             </label>
           </div>
-        </section>
+        </CollapsibleSection>
 
         {/* Section 3: Trade Management */}
-        <section className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5">
-          <h2 className="text-sm font-semibold text-zinc-100">
-            3. Trade Management
-          </h2>
-          <div className="mt-4 grid gap-3 sm:grid-cols-3">
+        <CollapsibleSection
+          title="3. Trade Management"
+          storageKey="tradelog:form:management"
+          defaultOpen={mode === "edit" || beHit || partialTaken || reachedTpAfterExit}
+          summary={
+            <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-400">
+              {[
+                beHit ? "BE hit" : null,
+                partialTaken ? "Partial" : null,
+                reachedTpAfterExit ? "Reached TP later" : null,
+              ]
+                .filter(Boolean)
+                .join(" · ") || "None marked"}
+            </span>
+          }
+        >
+          <div className="grid gap-3 sm:grid-cols-3">
             <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2.5 text-xs text-zinc-200">
               <input
                 type="checkbox"
@@ -1261,14 +1357,14 @@ export function TradeForm({
               Price later reached TP anyway
             </label>
           </div>
-        </section>
+        </CollapsibleSection>
 
         {/* Section 4: Pre-Trade Checklist */}
-        <section className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-zinc-100">
-              4. Pre-Trade Checklist
-            </h2>
+        <CollapsibleSection
+          title="4. Pre-Trade Checklist"
+          storageKey="tradelog:form:checklist"
+          defaultOpen
+          summary={
             <span
               className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium ${
                 checklistPassed
@@ -1280,7 +1376,17 @@ export function TradeForm({
               {checkedCount}/{CHECKLIST_FIELDS.length}{" "}
               {checklistPassed ? "Passed" : "Checked"}
             </span>
-          </div>
+          }
+          headerActions={
+            <button
+              type="button"
+              onClick={() => setAllChecklistItems(!checklistPassed)}
+              className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-[11px] font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100"
+            >
+              {checklistPassed ? "Uncheck All" : "Check All 5"}
+            </button>
+          }
+        >
 
           {(topRules.length > 0 || topWeakness) && (
             <div className="mt-3 rounded-lg border border-zinc-800 bg-zinc-950/70 p-3 text-xs">
@@ -1334,22 +1440,26 @@ export function TradeForm({
             />
             I followed my trading plan on this trade
           </label>
-        </section>
+        </CollapsibleSection>
 
         {/* Section 5: Psychology, Emotions & Mistakes */}
-        <section className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5 space-y-5">
-          <div>
-            <h2 className="text-sm font-semibold text-zinc-100">
-              5. Psychology, Emotions &amp; Mistakes
-            </h2>
-            <p className="mt-0.5 text-xs text-zinc-500">
-              Honest emotional and mistake tags drive your Psychology &amp; Weaknesses analytics.
-            </p>
-            <div className="mt-2.5 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs text-sky-200">
-              Reminder: Fill <span className="font-semibold">Mental State</span> and{" "}
-              <span className="font-semibold">Emotions Before Entry</span> BEFORE
-              you know the trade result so hindsight doesn&apos;t bias your data.
-            </div>
+        <CollapsibleSection
+          title="5. Psychology, Emotions & Mistakes"
+          subtitle="Honest emotional and mistake tags drive your Psychology & Weaknesses analytics."
+          storageKey="tradelog:form:psychology"
+          defaultOpen
+          contentClassName="border-t border-zinc-800/70 p-5 space-y-5"
+          summary={
+            <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-400">
+              {mentalStateBefore != null ? `State ${mentalStateBefore}/5 · ` : ""}
+              {emotionTagsBefore.length + emotionTagsAfter.length} emotion · {mistakeTags.length} mistake
+            </span>
+          }
+        >
+          <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs text-sky-200">
+            Reminder: Fill <span className="font-semibold">Mental State</span> and{" "}
+            <span className="font-semibold">Emotions Before Entry</span> BEFORE
+            you know the trade result so hindsight doesn&apos;t bias your data.
           </div>
 
           {/* Mental State Before Entry (1-5) */}
@@ -1525,13 +1635,20 @@ export function TradeForm({
               />
             </div>
           </div>
-        </section>
+        </CollapsibleSection>
 
         {/* Section 6: Notes & Lesson Learned */}
-        <section className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5 space-y-4">
-          <h2 className="text-sm font-semibold text-zinc-100">
-            6. Notes &amp; Lesson Learned
-          </h2>
+        <CollapsibleSection
+          title="6. Notes & Lesson Learned"
+          storageKey="tradelog:form:notes"
+          defaultOpen={mode === "edit" || Boolean(lessonLearned || notes)}
+          contentClassName="border-t border-zinc-800/70 p-5 space-y-4"
+          summary={
+            <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-400">
+              {lessonLearned || notes ? "Has notes" : "Optional"}
+            </span>
+          }
+        >
 
           <div>
             <label
@@ -1566,9 +1683,41 @@ export function TradeForm({
               className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
             />
           </div>
-        </section>
+        </CollapsibleSection>
 
-        <div className="flex flex-wrap items-center justify-end gap-3">
+        {/* Sticky Bottom Action Bar */}
+        <div className="sticky bottom-14 z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/95 px-4 py-3 shadow-xl backdrop-blur lg:bottom-3">
+          <div className="flex flex-wrap items-center gap-3 font-mono text-xs text-zinc-400">
+            <span>
+              SL:{" "}
+              <strong className="text-zinc-200">
+                {calculations.slPips != null ? `${calculations.slPips}p` : "—"}
+              </strong>
+            </span>
+            <span>
+              Risk:{" "}
+              <strong className="text-zinc-200">
+                {calculations.effectiveRiskUsd != null
+                  ? `$${calculations.effectiveRiskUsd.toFixed(2)}`
+                  : "—"}
+              </strong>
+              {calculations.actualRiskPercent != null && (
+                <span className="text-zinc-500">
+                  {" "}
+                  ({calculations.actualRiskPercent.toFixed(2)}%)
+                </span>
+              )}
+            </span>
+            {calculations.plannedRR != null && (
+              <span>
+                R:R{" "}
+                <strong className="text-emerald-400">
+                  1:{calculations.plannedRR.toFixed(2)}
+                </strong>
+              </span>
+            )}
+          </div>
+
           <button
             type="submit"
             disabled={saving}

@@ -11,6 +11,7 @@ import {
 } from "recharts";
 import { Flame } from "lucide-react";
 import type { StreakAnalysis, StreakBucket } from "@/lib/trading/calculations";
+import { CollapsibleSection } from "@/components/ui/collapsible-section";
 
 type StreakTooltipProps = {
   active?: boolean;
@@ -45,20 +46,19 @@ function formatSignedUsd(v: number | null): string {
 
 export function StreaksSection({ streaks }: { streaks: StreakAnalysis }) {
   return (
-    <section className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5">
-      <div className="flex items-center gap-2">
-        <Flame className="h-4 w-4 text-amber-400" />
-        <div>
-          <h3 className="text-sm font-semibold text-zinc-100">
-            Win &amp; Losing Streaks
-          </h3>
-          <p className="text-xs text-zinc-500">
-            Consecutive closed trade runs ordered by close time (breakevens reset streaks)
-          </p>
-        </div>
-      </div>
-
-      <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+    <CollapsibleSection
+      title="Win & Losing Streaks"
+      subtitle="Consecutive closed trade runs ordered by close time (breakevens reset streaks)"
+      icon={<Flame className="h-4 w-4 text-amber-400" />}
+      storageKey="tradelog:analytics:streaks"
+      defaultOpen
+      summary={
+        <span className="rounded-full bg-zinc-800 px-2 py-0.5 font-mono text-[11px] text-zinc-300">
+          Max {streaks.maxWinStreak}W / {streaks.maxLossStreak}L
+        </span>
+      }
+    >
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
         <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/60 p-3">
           <p className="text-[10px] uppercase tracking-wider text-zinc-500">
             Current Streak
@@ -204,6 +204,6 @@ export function StreaksSection({ streaks }: { streaks: StreakAnalysis }) {
           )}
         </div>
       </div>
-    </section>
+    </CollapsibleSection>
   );
 }

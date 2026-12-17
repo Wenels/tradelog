@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState, type FormEvent } from "react";
+import { CollapsibleSection } from "@/components/ui/collapsible-section";
 import { useRouter } from "next/navigation";
 import {
   Bar,
@@ -391,16 +392,12 @@ export function WeaknessesManager({
       )}
 
       {/* Weekly Progress Chart */}
-      <div className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5">
-        <div className="mb-3">
-          <h3 className="text-sm font-semibold text-zinc-100">
-            8-Week Mistake &amp; Weakness Trend
-          </h3>
-          <p className="text-xs text-zinc-500">
-            Weekly count of mistake tags logged on closed trades (lower trend = improvement)
-          </p>
-        </div>
-
+      <CollapsibleSection
+        title="8-Week Mistake & Weakness Trend"
+        subtitle="Weekly count of mistake tags logged on closed trades (lower trend = improvement)"
+        storageKey="tradelog:psych:weakness-trend"
+        defaultOpen
+      >
         <div className="h-48 w-full min-w-0">
           <ResponsiveContainer width="100%" height="100%">
             <BarChart data={weeklySeries} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
@@ -435,7 +432,7 @@ export function WeaknessesManager({
             </BarChart>
           </ResponsiveContainer>
         </div>
-      </div>
+      </CollapsibleSection>
 
       {/* Weaknesses cards */}
       {weaknesses.length === 0 ? (
