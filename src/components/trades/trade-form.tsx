@@ -18,9 +18,11 @@ import type {
   EntryType,
   HtfBias,
   PipSizeMap,
+  RuleToRememberRow,
   TradeInsert,
   TradeRow,
   TradingSession,
+  WeaknessRow,
 } from "@/types/database";
 import type { AccountWithBalance } from "@/lib/accounts/account-balances";
 import { createClient } from "@/lib/supabase/client";
@@ -32,14 +34,19 @@ import {
   calculateRMultiple,
   calculateSlPips,
   calculateTpPips,
+  DEFAULT_APP_TIMEZONE,
+  DEFAULT_BREAKEVEN_USD,
   EMOTIONS_AFTER_OPTIONS,
   EMOTIONS_BEFORE_OPTIONS,
+  evaluateAccountGuardrails,
   getPipSize,
   MENTAL_STATE_LABELS,
   normalizeSymbol,
+  type DashboardTradeInput,
 } from "@/lib/trading/calculations";
 import { DEFAULT_MISTAKE_TAGS } from "@/lib/supabase/ensure-user-settings";
 import { PositionSizeCalculator } from "@/components/calculator/position-size-calculator";
+import { GuardrailBanners } from "@/components/dashboard/guardrails-and-reminders";
 
 const COMMON_SYMBOLS = ["XAUUSD", "EURUSD", "GBPAUD"] as const;
 const SESSIONS: TradingSession[] = ["Asia", "London", "New York"];
@@ -102,7 +109,14 @@ type TradeFormProps = {
   defaultAccountId: string | null;
   pipSizeMap: PipSizeMap;
   maxRiskPerTradeUsd: number;
+  maxDailyLossUsd?: number;
+  maxTradesPerDay?: number;
+  timezone?: string;
+  breakevenThresholdUsd?: number;
   availableMistakeTags?: string[];
+  topRules?: RuleToRememberRow[];
+  topWeakness?: WeaknessRow | null;
+  guardrailTrades?: Array<DashboardTradeInput & { account_id: string }>;
   initialTrade?: TradeRow;
   prefill?: TradeFormPrefill;
 };
@@ -113,7 +127,14 @@ export function TradeForm({
   defaultAccountId,
   pipSizeMap,
   maxRiskPerTradeUsd,
+  maxDailyLossUsd = 100,
+  maxTradesPerDay = 3,
+  timezone = DEFAULT_APP_TIMEZONE,
+  breakevenThresholdUsd = DEFAULT_BREAKEVEN_USD,
   availableMistakeTags,
+  topRules = [],
+  topWeakness = null,
+  guardrailTrades = [],
   initialTrade,
   prefill,
 }: TradeFormProps) {
@@ -255,6 +276,30 @@ export function TradeForm({
     accounts.find((acc) => acc.id === accountId) ?? accounts[0] ?? null;
   const accountBalance = selectedAccount?.current_balance ?? 1000;
   const pipSize = getPipSize(symbol, pipSizeMap);
+
+  const guardrails = useMemo(() => {
+    if (mode !== "create" || !accountId || guardrailTrades.length === 0) {
+      return null;
+    }
+    const scoped = guardrailTrades.filter((t) => t.account_id === accountId);
+    return evaluateAccountGuardrails(scoped, {
+      timezone,
+      breakevenThresholdUsd,
+      maxRiskPerTradeUsd,
+      maxDailyLossUsd,
+      maxTradesPerDay,
+      includeSample: false,
+    });
+  }, [
+    mode,
+    accountId,
+    guardrailTrades,
+    timezone,
+    breakevenThresholdUsd,
+    maxRiskPerTradeUsd,
+    maxDailyLossUsd,
+    maxTradesPerDay,
+  ]);
 
   const calculations = useMemo(() => {
     const entry = parseOptionalNumber(entryPriceInput);
@@ -576,6 +621,16 @@ export function TradeForm({
           Cancel
         </Link>
       </div>
+
+      {/* Cooldown & Risk Guardrail Banners (live for selected account) */}
+      {guardrails && (
+        <GuardrailBanners
+          guardrails={guardrails}
+          maxRiskPerTradeUsd={maxRiskPerTradeUsd}
+          maxDailyLossUsd={maxDailyLossUsd}
+          maxTradesPerDay={maxTradesPerDay}
+        />
+      )}
 
       {/* Collapsible embedded Position Size Calculator */}
       <div className="space-y-3">
@@ -1227,6 +1282,32 @@ export function TradeForm({
             </span>
           </div>
 
+          {(topRules.length > 0 || topWeakness) && (
+            <div className="mt-3 rounded-lg border border-zinc-800 bg-zinc-950/70 p-3 text-xs">
+              {topRules.length > 0 && (
+                <div>
+                  <span className="font-semibold text-emerald-300">
+                    Active Rules:
+                  </span>{" "}
+                  <span className="text-zinc-300">
+                    {topRules.map((r) => r.rule_text).join(" · ")}
+                  </span>
+                </div>
+              )}
+              {topWeakness && (
+                <div className={topRules.length > 0 ? "mt-1.5" : ""}>
+                  <span className="font-semibold text-amber-300">
+                    Watch Weakness:
+                  </span>{" "}
+                  <span className="text-zinc-300">
+                    {topWeakness.title}
+                    {topWeakness.action_plan ? ` (${topWeakness.action_plan})` : ""}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="mt-4 grid gap-2.5 sm:grid-cols-2">
             {CHECKLIST_FIELDS.map((item) => (
               <label
@@ -1264,6 +1345,11 @@ export function TradeForm({
             <p className="mt-0.5 text-xs text-zinc-500">
               Honest emotional and mistake tags drive your Psychology &amp; Weaknesses analytics.
             </p>
+            <div className="mt-2.5 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs text-sky-200">
+              Reminder: Fill <span className="font-semibold">Mental State</span> and{" "}
+              <span className="font-semibold">Emotions Before Entry</span> BEFORE
+              you know the trade result so hindsight doesn&apos;t bias your data.
+            </div>
           </div>
 
           {/* Mental State Before Entry (1-5) */}

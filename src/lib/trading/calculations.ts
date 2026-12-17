@@ -2929,3 +2929,433 @@ export function buildWeeklyMistakeSeries(params: {
 
   return weeks;
 }
+
+// ============================================================================
+// Phase 7: Guardrails, Cooldown & Daily/Weekly Review Summaries
+// ============================================================================
+
+export const GUARDRAIL_TRADE_SELECT_COLS =
+  "id, symbol, direction, open_time, close_time, pnl_usd, risk_usd, r_multiple, session, entry_type, is_sample";
+
+export const REVIEW_TRADE_SELECT_COLS =
+  "id, symbol, direction, open_time, close_time, pnl_usd, risk_usd, r_multiple, session, entry_type, checklist_passed, followed_plan, emotion_tags_before, emotion_tags_after, mistake_tags, is_sample";
+
+export type GuardrailEvaluation = {
+  todayKey: string;
+  currentConsecutiveLosses: number;
+  cooldownActive: boolean;
+  todayTradeCount: number;
+  todayClosedPnlUsd: number;
+  todayLossUsd: number;
+  todayMaxRiskTrade: { id: string; symbol: string; riskUsd: number } | null;
+  riskPerTradeBreached: boolean;
+  dailyLossBreached: boolean;
+  dailyLossReached: boolean;
+  tradesPerDayBreached: boolean;
+  tradesPerDayReached: boolean;
+  anyBreach: boolean;
+  breachMessages: string[];
+};
+
+export type ReviewTradeInput = DashboardTradeInput & {
+  checklist_passed: boolean;
+  followed_plan: boolean;
+  emotion_tags_before: string[];
+  emotion_tags_after: string[];
+  mistake_tags: string[];
+};
+
+export type ClosedReviewTrade = ReviewTradeInput & {
+  close_time: string;
+  pnl_usd: number;
+};
+
+export type WeeklyMistakeSummary = {
+  tag: string;
+  count: number;
+  totalR: number;
+  netPnlUsd: number;
+};
+
+export type WeeklyEmotionLossSummary = {
+  tag: string;
+  lossCount: number;
+  lossSharePercent: number;
+  totalTradesCount: number;
+  avgR: number | null;
+};
+
+export type WeeklyDayHighlight = {
+  dateKey: string;
+  netPnlUsd: number;
+  tradeCount: number;
+};
+
+export type WeeklyReviewSummary = {
+  weekStartKey: string;
+  weekEndKey: string;
+  totalTrades: number;
+  wins: number;
+  losses: number;
+  breakevens: number;
+  netPnlUsd: number;
+  totalR: number;
+  averageR: number | null;
+  winRatePercent: number | null;
+  followedPlanCount: number;
+  followedPlanPercent: number | null;
+  checklistPassedCount: number;
+  checklistPassedPercent: number | null;
+  topMistakes: WeeklyMistakeSummary[];
+  lossLinkedEmotions: WeeklyEmotionLossSummary[];
+  bestDay: WeeklyDayHighlight | null;
+  worstDay: WeeklyDayHighlight | null;
+  trades: ClosedReviewTrade[];
+};
+
+export function shiftDateKey(dateKey: string, deltaDays: number): string {
+  return addDaysToDateKey(dateKey, deltaDays);
+}
+
+/**
+ * Returns the Monday-Sunday YYYY-MM-DD bounds containing the given YYYY-MM-DD dateKey.
+ */
+export function getWeekBoundsForDateKey(dateKey: string): {
+  weekStartKey: string;
+  weekEndKey: string;
+} {
+  const parsed = parseDateKey(dateKey);
+  if (!parsed) {
+    return { weekStartKey: dateKey, weekEndKey: dateKey };
+  }
+  const utc = new Date(Date.UTC(parsed.year, parsed.month - 1, parsed.day));
+  const offsetFromMonday = (utc.getUTCDay() + 6) % 7;
+  const weekStartKey = addDaysToDateKey(dateKey, -offsetFromMonday);
+  const weekEndKey = addDaysToDateKey(weekStartKey, 6);
+  return { weekStartKey, weekEndKey };
+}
+
+/**
+ * Evaluates consecutive-loss cooldown and daily risk guardrails for an account.
+ */
+export function evaluateAccountGuardrails(
+  trades: readonly DashboardTradeInput[],
+  options: {
+    timezone: string;
+    breakevenThresholdUsd?: number;
+    maxRiskPerTradeUsd: number;
+    maxDailyLossUsd: number;
+    maxTradesPerDay: number;
+    includeSample?: boolean;
+    now?: Date;
+  }
+): GuardrailEvaluation {
+  const tz = resolveTimezone(options.timezone);
+  const threshold = options.breakevenThresholdUsd ?? DEFAULT_BREAKEVEN_USD;
+  const includeSample = options.includeSample ?? false;
+  const now = options.now ?? new Date();
+  const todayKey = getTodayDateKeyInTimezone(tz, now);
+
+  const scopedTrades = trades.filter((t) => includeSample || !t.is_sample);
+
+  // 1. Consecutive losses across closed trades (ordered by close_time)
+  const closedOrdered = sortClosedTradesAscending(
+    scopedTrades.filter(isClosedDashboardTrade)
+  );
+  let consecutiveLosses = 0;
+  for (let i = closedOrdered.length - 1; i >= 0; i--) {
+    const outcome = classifyTradeOutcome(closedOrdered[i].pnl_usd, threshold);
+    if (outcome === "loss") {
+      consecutiveLosses += 1;
+    } else {
+      break;
+    }
+  }
+
+  // 2. Daily trade count, daily closed P&L, and max risk on today's trades
+  let todayTradeCount = 0;
+  let todayClosedPnlUsd = 0;
+  let todayMaxRiskTrade: { id: string; symbol: string; riskUsd: number } | null =
+    null;
+
+  for (const trade of scopedTrades) {
+    const openKey = formatDateKeyInTimezone(trade.open_time, tz);
+    const closeKey = trade.close_time
+      ? formatDateKeyInTimezone(trade.close_time, tz)
+      : "";
+
+    const isOpenedToday = openKey === todayKey;
+    const isClosedToday =
+      closeKey === todayKey &&
+      trade.pnl_usd != null &&
+      Number.isFinite(trade.pnl_usd);
+
+    if (isOpenedToday) {
+      todayTradeCount += 1;
+    }
+    if (isClosedToday && trade.pnl_usd != null) {
+      todayClosedPnlUsd += trade.pnl_usd;
+    }
+    if (
+      (isOpenedToday || isClosedToday) &&
+      trade.risk_usd != null &&
+      Number.isFinite(trade.risk_usd) &&
+      trade.risk_usd > 0
+    ) {
+      if (!todayMaxRiskTrade || trade.risk_usd > todayMaxRiskTrade.riskUsd) {
+        todayMaxRiskTrade = {
+          id: trade.id,
+          symbol: trade.symbol,
+          riskUsd: roundTo(trade.risk_usd, 2),
+        };
+      }
+    }
+  }
+
+  const roundedTodayPnl = roundTo(todayClosedPnlUsd, 2);
+  const todayLossUsd =
+    roundedTodayPnl < 0 ? roundTo(Math.abs(roundedTodayPnl), 2) : 0;
+
+  const maxRiskSetting =
+    Number.isFinite(options.maxRiskPerTradeUsd) && options.maxRiskPerTradeUsd > 0
+      ? options.maxRiskPerTradeUsd
+      : 0;
+  const maxLossSetting =
+    Number.isFinite(options.maxDailyLossUsd) && options.maxDailyLossUsd > 0
+      ? options.maxDailyLossUsd
+      : 0;
+  const maxTradesSetting =
+    Number.isFinite(options.maxTradesPerDay) && options.maxTradesPerDay > 0
+      ? options.maxTradesPerDay
+      : 0;
+
+  const riskPerTradeBreached =
+    maxRiskSetting > 0 &&
+    todayMaxRiskTrade != null &&
+    todayMaxRiskTrade.riskUsd > maxRiskSetting;
+  const dailyLossBreached = maxLossSetting > 0 && todayLossUsd > maxLossSetting;
+  const dailyLossReached = maxLossSetting > 0 && todayLossUsd >= maxLossSetting;
+  const tradesPerDayBreached =
+    maxTradesSetting > 0 && todayTradeCount > maxTradesSetting;
+  const tradesPerDayReached =
+    maxTradesSetting > 0 && todayTradeCount >= maxTradesSetting;
+
+  const breachMessages: string[] = [];
+  if (riskPerTradeBreached && todayMaxRiskTrade) {
+    breachMessages.push(
+      `Max risk per trade breached today on ${todayMaxRiskTrade.symbol}: $${todayMaxRiskTrade.riskUsd.toFixed(2)} vs $${maxRiskSetting.toFixed(2)} limit.`
+    );
+  }
+  if (dailyLossBreached) {
+    breachMessages.push(
+      `Max daily loss breached today: -$${todayLossUsd.toFixed(2)} vs -$${maxLossSetting.toFixed(2)} limit.`
+    );
+  }
+  if (tradesPerDayBreached) {
+    breachMessages.push(
+      `Max trades per day breached today: ${todayTradeCount} trades logged vs ${maxTradesSetting} limit.`
+    );
+  }
+
+  return {
+    todayKey,
+    currentConsecutiveLosses: consecutiveLosses,
+    cooldownActive: consecutiveLosses >= 2,
+    todayTradeCount,
+    todayClosedPnlUsd: roundedTodayPnl,
+    todayLossUsd,
+    todayMaxRiskTrade,
+    riskPerTradeBreached,
+    dailyLossBreached,
+    dailyLossReached,
+    tradesPerDayBreached,
+    tradesPerDayReached,
+    anyBreach:
+      riskPerTradeBreached || dailyLossBreached || tradesPerDayBreached,
+    breachMessages,
+  };
+}
+
+/**
+ * Auto-summarizes a Monday-Sunday trading week from closed trades.
+ */
+export function buildWeeklyReviewSummary(
+  trades: readonly ReviewTradeInput[],
+  options: {
+    weekStartKey: string;
+    weekEndKey: string;
+    timezone: string;
+    breakevenThresholdUsd?: number;
+    includeSample?: boolean;
+  }
+): WeeklyReviewSummary {
+  const { weekStartKey, weekEndKey } = options;
+  const tz = resolveTimezone(options.timezone);
+  const threshold = options.breakevenThresholdUsd ?? DEFAULT_BREAKEVEN_USD;
+  const includeSample = options.includeSample ?? false;
+
+  const weekTrades = sortClosedTradesAscending(
+    trades.filter((t): t is ClosedReviewTrade => {
+      if (!isClosedDashboardTrade(t)) return false;
+      if (!includeSample && t.is_sample) return false;
+      const closeKey = formatDateKeyInTimezone(t.close_time, tz);
+      return Boolean(
+        closeKey && closeKey >= weekStartKey && closeKey <= weekEndKey
+      );
+    })
+  );
+
+  let wins = 0;
+  let losses = 0;
+  let breakevens = 0;
+  let netPnlUsd = 0;
+  let totalR = 0;
+  let rCount = 0;
+  let followedPlanCount = 0;
+  let checklistPassedCount = 0;
+
+  const mistakeMap = new Map<
+    string,
+    { count: number; totalR: number; netPnlUsd: number }
+  >();
+  const emotionMap = new Map<
+    string,
+    { lossCount: number; totalTradesCount: number; rSum: number; rCount: number }
+  >();
+  const dayMap = new Map<string, { netPnlUsd: number; tradeCount: number }>();
+
+  for (const trade of weekTrades) {
+    netPnlUsd += trade.pnl_usd;
+    const outcome = classifyTradeOutcome(trade.pnl_usd, threshold);
+    if (outcome === "win") wins += 1;
+    else if (outcome === "loss") losses += 1;
+    else breakevens += 1;
+
+    if (trade.followed_plan) followedPlanCount += 1;
+    if (trade.checklist_passed) checklistPassedCount += 1;
+
+    const rVal = getTradeValidR(trade);
+    if (rVal != null) {
+      totalR += rVal;
+      rCount += 1;
+    }
+
+    const dateKey = formatDateKeyInTimezone(trade.close_time, tz);
+    if (dateKey) {
+      const dayEntry = dayMap.get(dateKey) ?? { netPnlUsd: 0, tradeCount: 0 };
+      dayEntry.netPnlUsd = roundTo(dayEntry.netPnlUsd + trade.pnl_usd, 2);
+      dayEntry.tradeCount += 1;
+      dayMap.set(dateKey, dayEntry);
+    }
+
+    const uniqueMistakes = Array.from(
+      new Set(
+        (trade.mistake_tags ?? []).map((s) => s.trim()).filter((s) => s.length > 0)
+      )
+    );
+    for (const tag of uniqueMistakes) {
+      const cur = mistakeMap.get(tag) ?? { count: 0, totalR: 0, netPnlUsd: 0 };
+      cur.count += 1;
+      cur.netPnlUsd = roundTo(cur.netPnlUsd + trade.pnl_usd, 2);
+      if (rVal != null) cur.totalR = roundTo(cur.totalR + rVal, 2);
+      mistakeMap.set(tag, cur);
+    }
+
+    const uniqueEmotionsBefore = Array.from(
+      new Set(
+        (trade.emotion_tags_before ?? [])
+          .map((s) => s.trim())
+          .filter((s) => s.length > 0)
+      )
+    );
+    for (const tag of uniqueEmotionsBefore) {
+      const cur = emotionMap.get(tag) ?? {
+        lossCount: 0,
+        totalTradesCount: 0,
+        rSum: 0,
+        rCount: 0,
+      };
+      cur.totalTradesCount += 1;
+      if (outcome === "loss") cur.lossCount += 1;
+      if (rVal != null) {
+        cur.rSum += rVal;
+        cur.rCount += 1;
+      }
+      emotionMap.set(tag, cur);
+    }
+  }
+
+  const totalTrades = weekTrades.length;
+  const decisive = wins + losses;
+  const winRatePercent =
+    decisive > 0 ? roundTo((wins / decisive) * 100, 1) : null;
+  const followedPlanPercent =
+    totalTrades > 0 ? roundTo((followedPlanCount / totalTrades) * 100, 1) : null;
+  const checklistPassedPercent =
+    totalTrades > 0
+      ? roundTo((checklistPassedCount / totalTrades) * 100, 1)
+      : null;
+
+  const topMistakes: WeeklyMistakeSummary[] = Array.from(mistakeMap.entries())
+    .map(([tag, v]) => ({
+      tag,
+      count: v.count,
+      totalR: roundTo(v.totalR, 2),
+      netPnlUsd: roundTo(v.netPnlUsd, 2),
+    }))
+    .sort((a, b) => {
+      if (b.count !== a.count) return b.count - a.count;
+      if (a.totalR !== b.totalR) return a.totalR - b.totalR;
+      return a.tag.localeCompare(b.tag);
+    })
+    .slice(0, 3);
+
+  const lossLinkedEmotions: WeeklyEmotionLossSummary[] = Array.from(
+    emotionMap.entries()
+  )
+    .filter(([, v]) => v.lossCount > 0)
+    .map(([tag, v]) => ({
+      tag,
+      lossCount: v.lossCount,
+      lossSharePercent: losses > 0 ? roundTo((v.lossCount / losses) * 100, 1) : 0,
+      totalTradesCount: v.totalTradesCount,
+      avgR: v.rCount > 0 ? roundTo(v.rSum / v.rCount, 2) : null,
+    }))
+    .sort((a, b) => {
+      if (b.lossCount !== a.lossCount) return b.lossCount - a.lossCount;
+      return (a.avgR ?? 0) - (b.avgR ?? 0);
+    });
+
+  let bestDay: WeeklyDayHighlight | null = null;
+  let worstDay: WeeklyDayHighlight | null = null;
+  for (const [dateKey, info] of dayMap.entries()) {
+    if (!bestDay || info.netPnlUsd > bestDay.netPnlUsd) {
+      bestDay = { dateKey, netPnlUsd: info.netPnlUsd, tradeCount: info.tradeCount };
+    }
+    if (!worstDay || info.netPnlUsd < worstDay.netPnlUsd) {
+      worstDay = { dateKey, netPnlUsd: info.netPnlUsd, tradeCount: info.tradeCount };
+    }
+  }
+
+  return {
+    weekStartKey,
+    weekEndKey,
+    totalTrades,
+    wins,
+    losses,
+    breakevens,
+    netPnlUsd: roundTo(netPnlUsd, 2),
+    totalR: roundTo(totalR, 2),
+    averageR: rCount > 0 ? roundTo(totalR / rCount, 2) : null,
+    winRatePercent,
+    followedPlanCount,
+    followedPlanPercent,
+    checklistPassedCount,
+    checklistPassedPercent,
+    topMistakes,
+    lossLinkedEmotions,
+    bestDay,
+    worstDay,
+    trades: weekTrades,
+  };
+}

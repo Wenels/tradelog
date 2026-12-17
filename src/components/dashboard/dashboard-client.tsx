@@ -12,13 +12,18 @@ import {
   Trash2,
   Wallet,
 } from "lucide-react";
-import type { AccountRow } from "@/types/database";
+import type {
+  AccountRow,
+  RuleToRememberRow,
+  WeaknessRow,
+} from "@/types/database";
 import { createClient } from "@/lib/supabase/client";
 import {
   buildDashboardBreakdowns,
   buildEquityCurve,
   calculateAccountBalance,
   DASHBOARD_TRADE_SELECT_COLS,
+  evaluateAccountGuardrails,
   filterDashboardTrades,
   formatDateKeyInTimezone,
   getDateRangeDateKeys,
@@ -33,13 +38,23 @@ import { StatsCards } from "./stats-cards";
 import { EquityCurveChart } from "./equity-curve-chart";
 import { PnlCalendar } from "./pnl-calendar";
 import { BreakdownCharts } from "./breakdown-charts";
+import {
+  GuardrailBanners,
+  PreTradeReminderPanel,
+} from "./guardrails-and-reminders";
 
 type DashboardClientProps = {
   userId: string;
   activeAccount: AccountRow | null;
   timezone: string;
   breakevenThresholdUsd: number;
+  maxRiskPerTradeUsd: number;
+  maxDailyLossUsd: number;
+  maxTradesPerDay: number;
+  topRules: RuleToRememberRow[];
+  topWeakness: WeaknessRow | null;
   initialTrades: DashboardTradeInput[];
+  initialOpenTrades: DashboardTradeInput[];
   initialHasSampleTrades: boolean;
   initialSymbols: string[];
   initialAccountNetClosedPnlReal: number;
@@ -52,7 +67,13 @@ export function DashboardClient({
   activeAccount,
   timezone,
   breakevenThresholdUsd,
+  maxRiskPerTradeUsd,
+  maxDailyLossUsd,
+  maxTradesPerDay,
+  topRules,
+  topWeakness,
   initialTrades,
+  initialOpenTrades,
   initialHasSampleTrades,
   initialSymbols,
   initialAccountNetClosedPnlReal,
@@ -68,6 +89,9 @@ export function DashboardClient({
   const [includeSample, setIncludeSample] = useState(false);
 
   const [rawTrades, setRawTrades] = useState<DashboardTradeInput[]>(initialTrades);
+  const [guardrailTrades, setGuardrailTrades] = useState<DashboardTradeInput[]>(
+    () => [...initialTrades, ...initialOpenTrades]
+  );
   const [hasSampleTrades, setHasSampleTrades] = useState(initialHasSampleTrades);
   const [availableSymbols, setAvailableSymbols] = useState<string[]>(initialSymbols);
   const [netPnlReal, setNetPnlReal] = useState(initialAccountNetClosedPnlReal);
@@ -126,15 +150,14 @@ export function DashboardClient({
           query = query.lte("close_time", lteIso);
         }
 
-        // Also fetch account-wide closed P&L (+ prior P&L when date-filtered) using minimal columns
-        const balanceQuery = supabase
+        // Also fetch account-wide closed + open trades for balance and guardrails
+        const accountAllQuery = supabase
           .from("trades")
-          .select("pnl_usd, close_time, is_sample")
+          .select(DASHBOARD_TRADE_SELECT_COLS)
           .eq("account_id", activeAccount.id)
-          .not("close_time", "is", null)
-          .not("pnl_usd", "is", null);
+          .order("close_time", { ascending: true });
 
-        const [tradesRes, balanceRes] = await Promise.all([query, balanceQuery]);
+        const [tradesRes, balanceRes] = await Promise.all([query, accountAllQuery]);
 
         if (tradesRes.error) {
           setErrorMessage(tradesRes.error.message);
@@ -146,31 +169,35 @@ export function DashboardClient({
         }
 
         const fetched = (tradesRes.data ?? []) as DashboardTradeInput[];
-        const balanceRows = balanceRes.data ?? [];
+        const accountRows = (balanceRes.data ?? []) as DashboardTradeInput[];
 
         let sumReal = 0;
         let sumAll = 0;
         let anySample = false;
         let priorSum = 0;
 
-        for (const r of balanceRows) {
-          const pnl = r.pnl_usd ?? 0;
-          sumAll += pnl;
+        for (const r of accountRows) {
           if (r.is_sample) {
             anySample = true;
-          } else {
-            sumReal += pnl;
           }
+          if (r.close_time != null && r.pnl_usd != null) {
+            const pnl = r.pnl_usd;
+            sumAll += pnl;
+            if (!r.is_sample) {
+              sumReal += pnl;
+            }
 
-          if (dateBounds.startKey && r.close_time && (useSample || !r.is_sample)) {
-            const closeDate = formatDateKeyInTimezone(r.close_time, timezone);
-            if (closeDate && closeDate < dateBounds.startKey) {
-              priorSum += pnl;
+            if (dateBounds.startKey && (useSample || !r.is_sample)) {
+              const closeDate = formatDateKeyInTimezone(r.close_time, timezone);
+              if (closeDate && closeDate < dateBounds.startKey) {
+                priorSum += pnl;
+              }
             }
           }
         }
 
         setRawTrades(fetched);
+        setGuardrailTrades(accountRows);
         setHasSampleTrades(anySample);
         setNetPnlReal(Math.round(sumReal * 100) / 100);
         setNetPnlAll(Math.round(sumAll * 100) / 100);
@@ -256,6 +283,27 @@ export function DashboardClient({
   const breakdowns = useMemo(
     () => buildDashboardBreakdowns(closedTrades, breakevenThresholdUsd),
     [closedTrades, breakevenThresholdUsd]
+  );
+
+  const guardrails = useMemo(
+    () =>
+      evaluateAccountGuardrails(guardrailTrades, {
+        timezone,
+        breakevenThresholdUsd,
+        maxRiskPerTradeUsd,
+        maxDailyLossUsd,
+        maxTradesPerDay,
+        includeSample,
+      }),
+    [
+      guardrailTrades,
+      timezone,
+      breakevenThresholdUsd,
+      maxRiskPerTradeUsd,
+      maxDailyLossUsd,
+      maxTradesPerDay,
+      includeSample,
+    ]
   );
 
   async function handleSeedSamples() {
@@ -531,6 +579,24 @@ export function DashboardClient({
           Could not load dashboard metrics: {errorMessage}
         </div>
       )}
+
+      {/* Cooldown & Risk Guardrail Banners */}
+      <GuardrailBanners
+        guardrails={guardrails}
+        maxRiskPerTradeUsd={maxRiskPerTradeUsd}
+        maxDailyLossUsd={maxDailyLossUsd}
+        maxTradesPerDay={maxTradesPerDay}
+      />
+
+      {/* Pre-Trade Reminder Panel (Top 3 Rules + Top Active Weakness) */}
+      <PreTradeReminderPanel
+        topRules={topRules}
+        topWeakness={topWeakness}
+        guardrails={guardrails}
+        maxRiskPerTradeUsd={maxRiskPerTradeUsd}
+        maxDailyLossUsd={maxDailyLossUsd}
+        maxTradesPerDay={maxTradesPerDay}
+      />
 
       {/* Small sample warning */}
       {stats.closedCount > 0 && stats.closedCount < 30 && (
