@@ -6,14 +6,19 @@ import {
   CheckCircle2,
   Clock,
   Globe,
+  HardDrive,
   Loader2,
   Plus,
+  RotateCcw,
   Save,
   ShieldAlert,
+  Tag,
   Trash2,
+  X,
 } from "lucide-react";
-import type { PipSizeMap, UserSettingsRow } from "@/types/database";
+import type { AccountRow, PipSizeMap, UserSettingsRow } from "@/types/database";
 import { createClient } from "@/lib/supabase/client";
+import { DEFAULT_MISTAKE_TAGS } from "@/lib/supabase/ensure-user-settings";
 import {
   DEFAULT_APP_TIMEZONE,
   DEFAULT_BREAKEVEN_USD,
@@ -21,10 +26,26 @@ import {
   isValidIanaTimezone,
   normalizeSymbol,
 } from "@/lib/trading/calculations";
+import { CsvImportExport } from "./csv-import-export";
+
+const FREE_STORAGE_LIMIT_BYTES = 1024 * 1024 * 1024; // 1 GB Supabase free tier
+
+function formatStorageSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  }
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
 
 type SettingsFormProps = {
   userId: string;
   initialSettings: UserSettingsRow | null;
+  accounts: AccountRow[];
+  activeAccountId: string | null;
+  totalStorageBytes: number;
+  screenshotCount: number;
 };
 
 type PipRow = {
@@ -39,7 +60,14 @@ const QUICK_TIMEZONES = [
   "America/New_York",
 ] as const;
 
-export function SettingsForm({ userId, initialSettings }: SettingsFormProps) {
+export function SettingsForm({
+  userId,
+  initialSettings,
+  accounts,
+  activeAccountId,
+  totalStorageBytes,
+  screenshotCount,
+}: SettingsFormProps) {
   const router = useRouter();
   const [, startTransition] = useTransition();
 
@@ -72,6 +100,12 @@ export function SettingsForm({ userId, initialSettings }: SettingsFormProps) {
       pipSize: String(pipSize),
     }))
   );
+  const [mistakeTags, setMistakeTags] = useState<string[]>(
+    initialSettings?.custom_mistake_tags?.length
+      ? initialSettings.custom_mistake_tags
+      : DEFAULT_MISTAKE_TAGS
+  );
+  const [newMistakeTag, setNewMistakeTag] = useState("");
 
   const [saving, setSaving] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -117,6 +151,19 @@ export function SettingsForm({ userId, initialSettings }: SettingsFormProps) {
 
   function removePipRow(index: number) {
     setPipRows((prev) => prev.filter((_, i) => i !== index));
+  }
+
+  function addMistakeTag() {
+    const trimmed = newMistakeTag.trim();
+    if (!trimmed) return;
+    if (!mistakeTags.some((t) => t.toLowerCase() === trimmed.toLowerCase())) {
+      setMistakeTags((prev) => [...prev, trimmed]);
+    }
+    setNewMistakeTag("");
+  }
+
+  function removeMistakeTag(tag: string) {
+    setMistakeTags((prev) => prev.filter((t) => t !== tag));
   }
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
@@ -183,6 +230,7 @@ export function SettingsForm({ userId, initialSettings }: SettingsFormProps) {
           max_daily_loss_usd: parsedDailyLoss,
           max_trades_per_day: parsedMaxTrades,
           pip_size_per_symbol: nextPipMap,
+          custom_mistake_tags: mistakeTags,
         },
         { onConflict: "user_id" }
       );
@@ -204,16 +252,62 @@ export function SettingsForm({ userId, initialSettings }: SettingsFormProps) {
     }
   }
 
+  const storagePercent = Math.min(
+    100,
+    (totalStorageBytes / FREE_STORAGE_LIMIT_BYTES) * 100
+  );
+  const currentPipMapForCsv: PipSizeMap = useMemo(() => {
+    const map: PipSizeMap = {};
+    for (const r of pipRows) {
+      const sym = normalizeSymbol(r.symbol);
+      const val = Number(r.pipSize);
+      if (sym && Number.isFinite(val) && val > 0) map[sym] = val;
+    }
+    return map;
+  }, [pipRows]);
+
   return (
-    <form onSubmit={handleSubmit} className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">
-          Settings
-        </h1>
-        <p className="mt-1 text-sm text-zinc-400">
-          Configure your local timezone, breakeven threshold, risk guardrails, and symbol pip definitions.
-        </p>
-      </div>
+    <div className="space-y-8">
+      <form onSubmit={handleSubmit} className="space-y-6">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">
+            Settings, Import &amp; Backup
+          </h1>
+          <p className="mt-1 text-sm text-zinc-400">
+            Configure your local timezone, breakeven threshold, risk guardrails, symbol pip sizes, custom mistake tags, and Exness CSV import/export.
+          </p>
+        </div>
+
+        {/* Storage Usage Indicator */}
+        <section className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <HardDrive className="h-4 w-4 text-sky-400" />
+              <h2 className="text-sm font-semibold text-zinc-100">
+                Screenshot Storage Usage (Free 1 GB Bucket)
+              </h2>
+            </div>
+            <span className="font-mono text-xs text-zinc-300">
+              {formatStorageSize(totalStorageBytes)} / 1.00 GB ({storagePercent.toFixed(1)}%) ·{" "}
+              {screenshotCount} screenshot{screenshotCount === 1 ? "" : "s"}
+            </span>
+          </div>
+          <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-zinc-800">
+            <div
+              className={`h-full rounded-full transition-all ${
+                storagePercent >= 90
+                  ? "bg-rose-500"
+                  : storagePercent >= 70
+                  ? "bg-amber-400"
+                  : "bg-emerald-500"
+              }`}
+              style={{ width: `${Math.max(storagePercent, totalStorageBytes > 0 ? 1 : 0)}%` }}
+            />
+          </div>
+          <p className="mt-2 text-[11px] text-zinc-500">
+            Uploads are automatically resized (&le; 1600px) and compressed as WebP to stay well within Supabase&apos;s 1 GB free tier.
+          </p>
+        </section>
 
       {errorMessage && (
         <div
@@ -450,10 +544,75 @@ export function SettingsForm({ userId, initialSettings }: SettingsFormProps) {
         </div>
       </section>
 
-      <div className="flex items-center justify-between gap-4">
-        <p className="text-xs text-zinc-500">
-          Exness CSV import/export, custom mistake tags, and storage usage move in Phase 8.
-        </p>
+      {/* Custom Mistake Tags */}
+      <section className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Tag className="h-4 w-4 text-rose-400" />
+            <div>
+              <h2 className="text-sm font-semibold text-zinc-100">
+                Custom Mistake Tags
+              </h2>
+              <p className="text-xs text-zinc-500">
+                Used as quick-tag chips on Add/Edit Trade and linked to Weaknesses
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setMistakeTags(DEFAULT_MISTAKE_TAGS)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:border-zinc-700"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Reset Defaults
+          </button>
+        </div>
+
+        <div className="flex flex-wrap gap-1.5">
+          {mistakeTags.map((tag) => (
+            <span
+              key={tag}
+              className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/30 bg-rose-500/10 px-3 py-1 text-xs font-medium text-rose-200"
+            >
+              {tag}
+              <button
+                type="button"
+                onClick={() => removeMistakeTag(tag)}
+                aria-label={`Remove ${tag}`}
+                className="text-rose-300/70 hover:text-rose-100"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          ))}
+        </div>
+
+        <div className="flex gap-2">
+          <input
+            type="text"
+            value={newMistakeTag}
+            onChange={(e) => setNewMistakeTag(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                addMistakeTag();
+              }
+            }}
+            placeholder="Add new mistake tag..."
+            className="w-64 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
+          />
+          <button
+            type="button"
+            onClick={addMistakeTag}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-medium text-zinc-300 hover:border-zinc-700 hover:text-zinc-100"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Add Tag
+          </button>
+        </div>
+      </section>
+
+      <div className="flex items-center justify-end gap-4">
         <button
           type="submit"
           disabled={saving || !tzValid}
@@ -467,6 +626,16 @@ export function SettingsForm({ userId, initialSettings }: SettingsFormProps) {
           Save Settings
         </button>
       </div>
-    </form>
+      </form>
+
+      {/* Exness CSV Import & Full Backup Export */}
+      <CsvImportExport
+        userId={userId}
+        accounts={accounts}
+        activeAccountId={activeAccountId}
+        pipSizeMap={currentPipMapForCsv}
+        userTimezone={tzValid ? trimmedTz : DEFAULT_APP_TIMEZONE}
+      />
+    </div>
   );
 }

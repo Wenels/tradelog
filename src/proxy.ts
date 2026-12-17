@@ -2,6 +2,7 @@ import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import type { Database } from "@/types/database";
 import { getSupabaseEnv } from "@/lib/supabase/env";
+import { serverSupabaseFetch } from "@/lib/supabase/server-fetch";
 
 const PUBLIC_ROUTES = ["/login", "/auth/callback"];
 
@@ -19,6 +20,9 @@ export async function proxy(request: NextRequest) {
   const { url, anonKey } = getSupabaseEnv();
 
   const supabase = createServerClient<Database>(url, anonKey, {
+    global: {
+      fetch: serverSupabaseFetch,
+    },
     cookies: {
       getAll() {
         return request.cookies.getAll();

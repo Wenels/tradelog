@@ -127,10 +127,32 @@ export function TradesTable({ trades, accounts, activeAccountId, thumbnailMap = 
   const [filterSession, setFilterSession] = useState<string>("all");
   const [filterBias, setFilterBias] = useState<string>("all");
   const [filterResult, setFilterResult] = useState<string>("all");
+  const [filterMistakeTag, setFilterMistakeTag] = useState<string>("all");
+  const [filterEmotionTag, setFilterEmotionTag] = useState<string>("all");
   const [filterUntagged, setFilterUntagged] = useState<boolean>(false);
   const [sortField, setSortField] = useState<SortField>("open_time");
   const [sortDir, setSortDir] = useState<SortDir>("desc");
   const [showFilters, setShowFilters] = useState(false);
+
+  const availableMistakeTags = useMemo(() => {
+    const set = new Set<string>();
+    for (const t of trades) {
+      for (const tag of t.mistake_tags ?? []) {
+        if (tag.trim()) set.add(tag.trim());
+      }
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [trades]);
+
+  const availableEmotionTags = useMemo(() => {
+    const set = new Set<string>();
+    for (const t of trades) {
+      for (const tag of [...(t.emotion_tags_before ?? []), ...(t.emotion_tags_after ?? [])]) {
+        if (tag.trim()) set.add(tag.trim());
+      }
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [trades]);
 
   const toggleSort = useCallback((field: SortField) => {
     setSortField((prev) => {
@@ -164,6 +186,16 @@ export function TradesTable({ trades, accounts, activeAccountId, thumbnailMap = 
         if (filterResult === "be" && trade.pnl_usd !== 0) return false;
         if (filterResult === "open" && trade.pnl_usd != null) return false;
       }
+      if (filterMistakeTag !== "all") {
+        if (!(trade.mistake_tags ?? []).includes(filterMistakeTag)) return false;
+      }
+      if (filterEmotionTag !== "all") {
+        const allEmotions = [
+          ...(trade.emotion_tags_before ?? []),
+          ...(trade.emotion_tags_after ?? []),
+        ];
+        if (!allEmotions.includes(filterEmotionTag)) return false;
+      }
       if (filterUntagged) {
         const hasUntagged = !trade.session || !trade.htf_bias || !trade.entry_type;
         if (!hasUntagged) return false;
@@ -189,7 +221,7 @@ export function TradesTable({ trades, accounts, activeAccountId, thumbnailMap = 
     });
   }, [
     trades, filterAccount, filterEntryType, filterSession,
-    filterBias, filterResult, filterUntagged, search,
+    filterBias, filterResult, filterMistakeTag, filterEmotionTag, filterUntagged, search,
   ]);
 
   const sorted = useMemo(() => {
@@ -255,14 +287,38 @@ export function TradesTable({ trades, accounts, activeAccountId, thumbnailMap = 
             )}
           </p>
         </div>
-        <Link
-          href="/trades/new"
-          className="inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-zinc-950 transition hover:bg-emerald-400"
-        >
-          <Plus className="h-4 w-4" />
-          Log Trade
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/settings#csv-tools"
+            className="inline-flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100"
+          >
+            CSV Import / Backup
+          </Link>
+          <Link
+            href="/trades/new"
+            className="inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-zinc-950 transition hover:bg-emerald-400"
+          >
+            <Plus className="h-4 w-4" />
+            Log Trade
+          </Link>
+        </div>
       </div>
+
+      {untaggedCount > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+          <span className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0 text-amber-400" />
+            {untaggedCount} imported trade{untaggedCount === 1 ? " is" : "s are"} missing Session, 4H Bias, or Entry Type. Click any highlighted row to complete it.
+          </span>
+          <button
+            type="button"
+            onClick={() => setFilterUntagged((prev) => !prev)}
+            className="font-semibold text-amber-300 underline hover:text-amber-100"
+          >
+            {filterUntagged ? "Show All Trades" : "Filter Untagged Only"}
+          </button>
+        </div>
+      )}
 
       {/* Search + filter bar */}
       <div className="flex flex-wrap items-center gap-2">
@@ -290,7 +346,7 @@ export function TradesTable({ trades, accounts, activeAccountId, thumbnailMap = 
           type="button"
           onClick={() => setShowFilters((prev) => !prev)}
           className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium transition ${
-            showFilters || filterEntryType !== "all" || filterSession !== "all" || filterBias !== "all" || filterResult !== "all" || filterUntagged
+            showFilters || filterEntryType !== "all" || filterSession !== "all" || filterBias !== "all" || filterResult !== "all" || filterMistakeTag !== "all" || filterEmotionTag !== "all" || filterUntagged
               ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-300"
               : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700"
           }`}
@@ -375,6 +431,34 @@ export function TradesTable({ trades, accounts, activeAccountId, thumbnailMap = 
             </select>
           </div>
 
+          <div>
+            <label className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-zinc-500">Mistake Tag</label>
+            <select
+              value={filterMistakeTag}
+              onChange={(e) => setFilterMistakeTag(e.target.value)}
+              className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200 focus:outline-none"
+            >
+              <option value="all">All mistakes</option>
+              {availableMistakeTags.map((tag) => (
+                <option key={tag} value={tag}>{tag}</option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-zinc-500">Emotion Tag</label>
+            <select
+              value={filterEmotionTag}
+              onChange={(e) => setFilterEmotionTag(e.target.value)}
+              className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200 focus:outline-none"
+            >
+              <option value="all">All emotions</option>
+              {availableEmotionTags.map((tag) => (
+                <option key={tag} value={tag}>{tag}</option>
+              ))}
+            </select>
+          </div>
+
           <div className="flex items-end">
             <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-200">
               <input
@@ -396,6 +480,8 @@ export function TradesTable({ trades, accounts, activeAccountId, thumbnailMap = 
                 setFilterSession("all");
                 setFilterBias("all");
                 setFilterResult("all");
+                setFilterMistakeTag("all");
+                setFilterEmotionTag("all");
                 setFilterUntagged(false);
                 setSearch("");
               }}

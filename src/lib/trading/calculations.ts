@@ -1,3 +1,12 @@
+import type {
+  AccountRow,
+  ChecklistItems,
+  Direction,
+  PipSizeMap,
+  TradeInsert,
+  TradeRow,
+} from "@/types/database";
+
 export type TradeMetricInput = {
   id?: string;
   open_time?: string;
@@ -2928,4 +2937,1144 @@ export function buildWeeklyMistakeSeries(params: {
   }
 
   return weeks;
+}
+
+// ============================================================================
+// Phase 7: Guardrails, Cooldown & Daily/Weekly Review Summaries
+// ============================================================================
+
+export const GUARDRAIL_TRADE_SELECT_COLS =
+  "id, symbol, direction, open_time, close_time, pnl_usd, risk_usd, r_multiple, session, entry_type, is_sample";
+
+export const REVIEW_TRADE_SELECT_COLS =
+  "id, symbol, direction, open_time, close_time, pnl_usd, risk_usd, r_multiple, session, entry_type, checklist_passed, followed_plan, emotion_tags_before, emotion_tags_after, mistake_tags, is_sample";
+
+export type GuardrailEvaluation = {
+  todayKey: string;
+  currentConsecutiveLosses: number;
+  cooldownActive: boolean;
+  todayTradeCount: number;
+  todayClosedPnlUsd: number;
+  todayLossUsd: number;
+  todayMaxRiskTrade: { id: string; symbol: string; riskUsd: number } | null;
+  riskPerTradeBreached: boolean;
+  dailyLossBreached: boolean;
+  dailyLossReached: boolean;
+  tradesPerDayBreached: boolean;
+  tradesPerDayReached: boolean;
+  anyBreach: boolean;
+  breachMessages: string[];
+};
+
+export type ReviewTradeInput = DashboardTradeInput & {
+  checklist_passed: boolean;
+  followed_plan: boolean;
+  emotion_tags_before: string[];
+  emotion_tags_after: string[];
+  mistake_tags: string[];
+};
+
+export type ClosedReviewTrade = ReviewTradeInput & {
+  close_time: string;
+  pnl_usd: number;
+};
+
+export type WeeklyMistakeSummary = {
+  tag: string;
+  count: number;
+  totalR: number;
+  netPnlUsd: number;
+};
+
+export type WeeklyEmotionLossSummary = {
+  tag: string;
+  lossCount: number;
+  lossSharePercent: number;
+  totalTradesCount: number;
+  avgR: number | null;
+};
+
+export type WeeklyDayHighlight = {
+  dateKey: string;
+  netPnlUsd: number;
+  tradeCount: number;
+};
+
+export type WeeklyReviewSummary = {
+  weekStartKey: string;
+  weekEndKey: string;
+  totalTrades: number;
+  wins: number;
+  losses: number;
+  breakevens: number;
+  netPnlUsd: number;
+  totalR: number;
+  averageR: number | null;
+  winRatePercent: number | null;
+  followedPlanCount: number;
+  followedPlanPercent: number | null;
+  checklistPassedCount: number;
+  checklistPassedPercent: number | null;
+  topMistakes: WeeklyMistakeSummary[];
+  lossLinkedEmotions: WeeklyEmotionLossSummary[];
+  bestDay: WeeklyDayHighlight | null;
+  worstDay: WeeklyDayHighlight | null;
+  trades: ClosedReviewTrade[];
+};
+
+export function shiftDateKey(dateKey: string, deltaDays: number): string {
+  return addDaysToDateKey(dateKey, deltaDays);
+}
+
+/**
+ * Returns the Monday-Sunday YYYY-MM-DD bounds containing the given YYYY-MM-DD dateKey.
+ */
+export function getWeekBoundsForDateKey(dateKey: string): {
+  weekStartKey: string;
+  weekEndKey: string;
+} {
+  const parsed = parseDateKey(dateKey);
+  if (!parsed) {
+    return { weekStartKey: dateKey, weekEndKey: dateKey };
+  }
+  const utc = new Date(Date.UTC(parsed.year, parsed.month - 1, parsed.day));
+  const offsetFromMonday = (utc.getUTCDay() + 6) % 7;
+  const weekStartKey = addDaysToDateKey(dateKey, -offsetFromMonday);
+  const weekEndKey = addDaysToDateKey(weekStartKey, 6);
+  return { weekStartKey, weekEndKey };
+}
+
+/**
+ * Evaluates consecutive-loss cooldown and daily risk guardrails for an account.
+ */
+export function evaluateAccountGuardrails(
+  trades: readonly DashboardTradeInput[],
+  options: {
+    timezone: string;
+    breakevenThresholdUsd?: number;
+    maxRiskPerTradeUsd: number;
+    maxDailyLossUsd: number;
+    maxTradesPerDay: number;
+    includeSample?: boolean;
+    now?: Date;
+  }
+): GuardrailEvaluation {
+  const tz = resolveTimezone(options.timezone);
+  const threshold = options.breakevenThresholdUsd ?? DEFAULT_BREAKEVEN_USD;
+  const includeSample = options.includeSample ?? false;
+  const now = options.now ?? new Date();
+  const todayKey = getTodayDateKeyInTimezone(tz, now);
+
+  const scopedTrades = trades.filter((t) => includeSample || !t.is_sample);
+
+  // 1. Consecutive losses across closed trades (ordered by close_time)
+  const closedOrdered = sortClosedTradesAscending(
+    scopedTrades.filter(isClosedDashboardTrade)
+  );
+  let consecutiveLosses = 0;
+  for (let i = closedOrdered.length - 1; i >= 0; i--) {
+    const outcome = classifyTradeOutcome(closedOrdered[i].pnl_usd, threshold);
+    if (outcome === "loss") {
+      consecutiveLosses += 1;
+    } else {
+      break;
+    }
+  }
+
+  // 2. Daily trade count, daily closed P&L, and max risk on today's trades
+  let todayTradeCount = 0;
+  let todayClosedPnlUsd = 0;
+  let todayMaxRiskTrade: { id: string; symbol: string; riskUsd: number } | null =
+    null;
+
+  for (const trade of scopedTrades) {
+    const openKey = formatDateKeyInTimezone(trade.open_time, tz);
+    const closeKey = trade.close_time
+      ? formatDateKeyInTimezone(trade.close_time, tz)
+      : "";
+
+    const isOpenedToday = openKey === todayKey;
+    const isClosedToday =
+      closeKey === todayKey &&
+      trade.pnl_usd != null &&
+      Number.isFinite(trade.pnl_usd);
+
+    if (isOpenedToday) {
+      todayTradeCount += 1;
+    }
+    if (isClosedToday && trade.pnl_usd != null) {
+      todayClosedPnlUsd += trade.pnl_usd;
+    }
+    if (
+      (isOpenedToday || isClosedToday) &&
+      trade.risk_usd != null &&
+      Number.isFinite(trade.risk_usd) &&
+      trade.risk_usd > 0
+    ) {
+      if (!todayMaxRiskTrade || trade.risk_usd > todayMaxRiskTrade.riskUsd) {
+        todayMaxRiskTrade = {
+          id: trade.id,
+          symbol: trade.symbol,
+          riskUsd: roundTo(trade.risk_usd, 2),
+        };
+      }
+    }
+  }
+
+  const roundedTodayPnl = roundTo(todayClosedPnlUsd, 2);
+  const todayLossUsd =
+    roundedTodayPnl < 0 ? roundTo(Math.abs(roundedTodayPnl), 2) : 0;
+
+  const maxRiskSetting =
+    Number.isFinite(options.maxRiskPerTradeUsd) && options.maxRiskPerTradeUsd > 0
+      ? options.maxRiskPerTradeUsd
+      : 0;
+  const maxLossSetting =
+    Number.isFinite(options.maxDailyLossUsd) && options.maxDailyLossUsd > 0
+      ? options.maxDailyLossUsd
+      : 0;
+  const maxTradesSetting =
+    Number.isFinite(options.maxTradesPerDay) && options.maxTradesPerDay > 0
+      ? options.maxTradesPerDay
+      : 0;
+
+  const riskPerTradeBreached =
+    maxRiskSetting > 0 &&
+    todayMaxRiskTrade != null &&
+    todayMaxRiskTrade.riskUsd > maxRiskSetting;
+  const dailyLossBreached = maxLossSetting > 0 && todayLossUsd > maxLossSetting;
+  const dailyLossReached = maxLossSetting > 0 && todayLossUsd >= maxLossSetting;
+  const tradesPerDayBreached =
+    maxTradesSetting > 0 && todayTradeCount > maxTradesSetting;
+  const tradesPerDayReached =
+    maxTradesSetting > 0 && todayTradeCount >= maxTradesSetting;
+
+  const breachMessages: string[] = [];
+  if (riskPerTradeBreached && todayMaxRiskTrade) {
+    breachMessages.push(
+      `Max risk per trade breached today on ${todayMaxRiskTrade.symbol}: $${todayMaxRiskTrade.riskUsd.toFixed(2)} vs $${maxRiskSetting.toFixed(2)} limit.`
+    );
+  }
+  if (dailyLossBreached) {
+    breachMessages.push(
+      `Max daily loss breached today: -$${todayLossUsd.toFixed(2)} vs -$${maxLossSetting.toFixed(2)} limit.`
+    );
+  }
+  if (tradesPerDayBreached) {
+    breachMessages.push(
+      `Max trades per day breached today: ${todayTradeCount} trades logged vs ${maxTradesSetting} limit.`
+    );
+  }
+
+  return {
+    todayKey,
+    currentConsecutiveLosses: consecutiveLosses,
+    cooldownActive: consecutiveLosses >= 2,
+    todayTradeCount,
+    todayClosedPnlUsd: roundedTodayPnl,
+    todayLossUsd,
+    todayMaxRiskTrade,
+    riskPerTradeBreached,
+    dailyLossBreached,
+    dailyLossReached,
+    tradesPerDayBreached,
+    tradesPerDayReached,
+    anyBreach:
+      riskPerTradeBreached || dailyLossBreached || tradesPerDayBreached,
+    breachMessages,
+  };
+}
+
+/**
+ * Auto-summarizes a Monday-Sunday trading week from closed trades.
+ */
+export function buildWeeklyReviewSummary(
+  trades: readonly ReviewTradeInput[],
+  options: {
+    weekStartKey: string;
+    weekEndKey: string;
+    timezone: string;
+    breakevenThresholdUsd?: number;
+    includeSample?: boolean;
+  }
+): WeeklyReviewSummary {
+  const { weekStartKey, weekEndKey } = options;
+  const tz = resolveTimezone(options.timezone);
+  const threshold = options.breakevenThresholdUsd ?? DEFAULT_BREAKEVEN_USD;
+  const includeSample = options.includeSample ?? false;
+
+  const weekTrades = sortClosedTradesAscending(
+    trades.filter((t): t is ClosedReviewTrade => {
+      if (!isClosedDashboardTrade(t)) return false;
+      if (!includeSample && t.is_sample) return false;
+      const closeKey = formatDateKeyInTimezone(t.close_time, tz);
+      return Boolean(
+        closeKey && closeKey >= weekStartKey && closeKey <= weekEndKey
+      );
+    })
+  );
+
+  let wins = 0;
+  let losses = 0;
+  let breakevens = 0;
+  let netPnlUsd = 0;
+  let totalR = 0;
+  let rCount = 0;
+  let followedPlanCount = 0;
+  let checklistPassedCount = 0;
+
+  const mistakeMap = new Map<
+    string,
+    { count: number; totalR: number; netPnlUsd: number }
+  >();
+  const emotionMap = new Map<
+    string,
+    { lossCount: number; totalTradesCount: number; rSum: number; rCount: number }
+  >();
+  const dayMap = new Map<string, { netPnlUsd: number; tradeCount: number }>();
+
+  for (const trade of weekTrades) {
+    netPnlUsd += trade.pnl_usd;
+    const outcome = classifyTradeOutcome(trade.pnl_usd, threshold);
+    if (outcome === "win") wins += 1;
+    else if (outcome === "loss") losses += 1;
+    else breakevens += 1;
+
+    if (trade.followed_plan) followedPlanCount += 1;
+    if (trade.checklist_passed) checklistPassedCount += 1;
+
+    const rVal = getTradeValidR(trade);
+    if (rVal != null) {
+      totalR += rVal;
+      rCount += 1;
+    }
+
+    const dateKey = formatDateKeyInTimezone(trade.close_time, tz);
+    if (dateKey) {
+      const dayEntry = dayMap.get(dateKey) ?? { netPnlUsd: 0, tradeCount: 0 };
+      dayEntry.netPnlUsd = roundTo(dayEntry.netPnlUsd + trade.pnl_usd, 2);
+      dayEntry.tradeCount += 1;
+      dayMap.set(dateKey, dayEntry);
+    }
+
+    const uniqueMistakes = Array.from(
+      new Set(
+        (trade.mistake_tags ?? []).map((s) => s.trim()).filter((s) => s.length > 0)
+      )
+    );
+    for (const tag of uniqueMistakes) {
+      const cur = mistakeMap.get(tag) ?? { count: 0, totalR: 0, netPnlUsd: 0 };
+      cur.count += 1;
+      cur.netPnlUsd = roundTo(cur.netPnlUsd + trade.pnl_usd, 2);
+      if (rVal != null) cur.totalR = roundTo(cur.totalR + rVal, 2);
+      mistakeMap.set(tag, cur);
+    }
+
+    const uniqueEmotionsBefore = Array.from(
+      new Set(
+        (trade.emotion_tags_before ?? [])
+          .map((s) => s.trim())
+          .filter((s) => s.length > 0)
+      )
+    );
+    for (const tag of uniqueEmotionsBefore) {
+      const cur = emotionMap.get(tag) ?? {
+        lossCount: 0,
+        totalTradesCount: 0,
+        rSum: 0,
+        rCount: 0,
+      };
+      cur.totalTradesCount += 1;
+      if (outcome === "loss") cur.lossCount += 1;
+      if (rVal != null) {
+        cur.rSum += rVal;
+        cur.rCount += 1;
+      }
+      emotionMap.set(tag, cur);
+    }
+  }
+
+  const totalTrades = weekTrades.length;
+  const decisive = wins + losses;
+  const winRatePercent =
+    decisive > 0 ? roundTo((wins / decisive) * 100, 1) : null;
+  const followedPlanPercent =
+    totalTrades > 0 ? roundTo((followedPlanCount / totalTrades) * 100, 1) : null;
+  const checklistPassedPercent =
+    totalTrades > 0
+      ? roundTo((checklistPassedCount / totalTrades) * 100, 1)
+      : null;
+
+  const topMistakes: WeeklyMistakeSummary[] = Array.from(mistakeMap.entries())
+    .map(([tag, v]) => ({
+      tag,
+      count: v.count,
+      totalR: roundTo(v.totalR, 2),
+      netPnlUsd: roundTo(v.netPnlUsd, 2),
+    }))
+    .sort((a, b) => {
+      if (b.count !== a.count) return b.count - a.count;
+      if (a.totalR !== b.totalR) return a.totalR - b.totalR;
+      return a.tag.localeCompare(b.tag);
+    })
+    .slice(0, 3);
+
+  const lossLinkedEmotions: WeeklyEmotionLossSummary[] = Array.from(
+    emotionMap.entries()
+  )
+    .filter(([, v]) => v.lossCount > 0)
+    .map(([tag, v]) => ({
+      tag,
+      lossCount: v.lossCount,
+      lossSharePercent: losses > 0 ? roundTo((v.lossCount / losses) * 100, 1) : 0,
+      totalTradesCount: v.totalTradesCount,
+      avgR: v.rCount > 0 ? roundTo(v.rSum / v.rCount, 2) : null,
+    }))
+    .sort((a, b) => {
+      if (b.lossCount !== a.lossCount) return b.lossCount - a.lossCount;
+      return (a.avgR ?? 0) - (b.avgR ?? 0);
+    });
+
+  let bestDay: WeeklyDayHighlight | null = null;
+  let worstDay: WeeklyDayHighlight | null = null;
+  for (const [dateKey, info] of dayMap.entries()) {
+    if (!bestDay || info.netPnlUsd > bestDay.netPnlUsd) {
+      bestDay = { dateKey, netPnlUsd: info.netPnlUsd, tradeCount: info.tradeCount };
+    }
+    if (!worstDay || info.netPnlUsd < worstDay.netPnlUsd) {
+      worstDay = { dateKey, netPnlUsd: info.netPnlUsd, tradeCount: info.tradeCount };
+    }
+  }
+
+  return {
+    weekStartKey,
+    weekEndKey,
+    totalTrades,
+    wins,
+    losses,
+    breakevens,
+    netPnlUsd: roundTo(netPnlUsd, 2),
+    totalR: roundTo(totalR, 2),
+    averageR: rCount > 0 ? roundTo(totalR / rCount, 2) : null,
+    winRatePercent,
+    followedPlanCount,
+    followedPlanPercent,
+    checklistPassedCount,
+    checklistPassedPercent,
+    topMistakes,
+    lossLinkedEmotions,
+    bestDay,
+    worstDay,
+    trades: weekTrades,
+  };
+}
+
+// ============================================================================
+// Phase 8: Exness CSV Import, Duplicate Hash & Full CSV Backup Export
+// ============================================================================
+
+export type CsvColumnMapping = {
+  symbol: string;
+  direction: string;
+  lot_size: string;
+  open_time: string;
+  close_time: string;
+  entry_price: string;
+  exit_price: string;
+  stop_loss: string;
+  take_profit: string;
+  profit: string;
+  commission: string;
+  swap: string;
+  ticket: string;
+  notes: string;
+};
+
+export type ParsedCsvTable = {
+  headers: string[];
+  rows: string[][];
+  delimiter: string;
+};
+
+export type CsvImportCandidate = {
+  rowNumber: number;
+  status: "ready" | "skipped";
+  skipReason?: string;
+  rawSummary: string;
+  importHash?: string;
+  trade?: TradeInsert;
+};
+
+const CSV_HEADER_ALIASES: Record<keyof CsvColumnMapping, string[]> = {
+  symbol: ["symbol", "instrument", "pair", "item", "asset", "market"],
+  direction: ["type", "direction", "side", "cmd", "action", "order type"],
+  lot_size: [
+    "volume",
+    "lots",
+    "lot",
+    "lot size",
+    "lot_size",
+    "size",
+    "qty",
+    "quantity",
+  ],
+  open_time: [
+    "open time",
+    "opening time",
+    "open_time",
+    "time open",
+    "entry time",
+    "open date",
+    "time",
+  ],
+  close_time: [
+    "close time",
+    "closing time",
+    "close_time",
+    "time close",
+    "exit time",
+    "close date",
+  ],
+  entry_price: [
+    "open price",
+    "opening price",
+    "entry price",
+    "entry_price",
+    "price open",
+    "price",
+  ],
+  exit_price: [
+    "close price",
+    "closing price",
+    "exit price",
+    "exit_price",
+    "price close",
+  ],
+  stop_loss: ["s/l", "sl", "stop loss", "stop_loss", "sl price"],
+  take_profit: ["t/p", "tp", "take profit", "take_profit", "tp price"],
+  profit: [
+    "profit",
+    "pnl",
+    "pnl_usd",
+    "net profit",
+    "profit usd",
+    "p/l",
+    "profit/loss",
+    "realized pnl",
+  ],
+  commission: ["commission", "commissions", "comm", "fee", "fees"],
+  swap: ["swap", "swaps", "rollover"],
+  ticket: [
+    "ticket",
+    "deal",
+    "deal id",
+    "order",
+    "order id",
+    "position",
+    "position id",
+    "id",
+  ],
+  notes: ["comment", "comments", "notes", "note"],
+};
+
+function detectCsvDelimiter(headerLine: string): string {
+  const candidates = [",", ";", "\t"] as const;
+  let best = ",";
+  let bestCount = -1;
+  for (const delim of candidates) {
+    let count = 0;
+    let inQuotes = false;
+    for (let i = 0; i < headerLine.length; i++) {
+      const ch = headerLine[i];
+      if (ch === '"') inQuotes = !inQuotes;
+      else if (!inQuotes && ch === delim) count += 1;
+    }
+    if (count > bestCount) {
+      bestCount = count;
+      best = delim;
+    }
+  }
+  return best;
+}
+
+/**
+ * Parses CSV/TSV text respecting RFC-4180 quotes, UTF-8 BOM, CRLF/LF, and comma/semicolon/tab delimiters.
+ */
+export function parseCsvText(rawText: string): ParsedCsvTable {
+  const clean = rawText.replace(/^\uFEFF/, "");
+  const firstBreak = clean.search(/\r?\n/);
+  const firstLine = firstBreak === -1 ? clean : clean.slice(0, firstBreak);
+  const delimiter = detectCsvDelimiter(firstLine);
+
+  const records: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let inQuotes = false;
+
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (clean[i + 1] === '"') {
+          field += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      row.push(field.trim());
+      field = "";
+    } else if (ch === "\r" || ch === "\n") {
+      if (ch === "\r" && clean[i + 1] === "\n") {
+        i += 1;
+      }
+      row.push(field.trim());
+      if (row.some((c) => c.length > 0)) {
+        records.push(row);
+      }
+      row = [];
+      field = "";
+    } else {
+      field += ch;
+    }
+  }
+
+  if (field.length > 0 || row.length > 0) {
+    row.push(field.trim());
+    if (row.some((c) => c.length > 0)) {
+      records.push(row);
+    }
+  }
+
+  if (records.length === 0) {
+    return { headers: [], rows: [], delimiter };
+  }
+
+  const headers = records[0].map((h) => h.trim());
+  const rows = records.slice(1).map((r) => {
+    const padded = [...r];
+    while (padded.length < headers.length) padded.push("");
+    return padded;
+  });
+
+  return { headers, rows, delimiter };
+}
+
+function normalizeCsvHeader(h: string): string {
+  return h
+    .trim()
+    .toLowerCase()
+    .replace(/[_-]+/g, " ")
+    .replace(/\s+/g, " ");
+}
+
+/**
+ * Best-effort auto-detection of Exness / MT4 / MT5 CSV column headers.
+ */
+export function autoDetectExnessMapping(
+  headers: readonly string[]
+): CsvColumnMapping {
+  const mapping: CsvColumnMapping = {
+    symbol: "",
+    direction: "",
+    lot_size: "",
+    open_time: "",
+    close_time: "",
+    entry_price: "",
+    exit_price: "",
+    stop_loss: "",
+    take_profit: "",
+    profit: "",
+    commission: "",
+    swap: "",
+    ticket: "",
+    notes: "",
+  };
+
+  const normalizedHeaders = headers.map((raw) => ({
+    raw,
+    norm: normalizeCsvHeader(raw),
+  }));
+
+  (Object.keys(CSV_HEADER_ALIASES) as Array<keyof CsvColumnMapping>).forEach(
+    (fieldKey) => {
+      const aliases = CSV_HEADER_ALIASES[fieldKey];
+      for (const alias of aliases) {
+        const match = normalizedHeaders.find((h) => h.norm === alias);
+        if (match) {
+          mapping[fieldKey] = match.raw;
+          return;
+        }
+      }
+      for (const alias of aliases) {
+        if (alias.length < 3) continue;
+        const match = normalizedHeaders.find((h) => h.norm.includes(alias));
+        if (match) {
+          mapping[fieldKey] = match.raw;
+          return;
+        }
+      }
+    }
+  );
+
+  return mapping;
+}
+
+/**
+ * Normalizes an Exness symbol string and optionally strips broker suffixes like 'm' or 'c' (e.g. XAUUSDm -> XAUUSD).
+ */
+export function normalizeImportedSymbol(
+  rawSymbol: string,
+  stripExnessSuffix: boolean
+): string {
+  const trimmed = rawSymbol.trim();
+  if (!trimmed) return "";
+  let upper = normalizeSymbol(trimmed);
+  if (stripExnessSuffix && upper.length > 6 && /^[A-Z0-9]+[MC]$/.test(upper)) {
+    const candidate = upper.slice(0, -1);
+    if (/^[A-Z]{6}$/.test(candidate)) {
+      upper = candidate;
+    }
+  }
+  return upper;
+}
+
+export function normalizeImportedDirection(raw: string): Direction | null {
+  const v = raw.trim().toLowerCase();
+  if (!v) return null;
+  if (v === "buy" || v === "long" || v === "0" || v.startsWith("buy ")) {
+    return "buy";
+  }
+  if (v === "sell" || v === "short" || v === "1" || v.startsWith("sell ")) {
+    return "sell";
+  }
+  return null;
+}
+
+function parseLocaleCsvNumber(raw: string): number | null {
+  const cleaned = raw.trim().replace(/\s+/g, "").replace(/\$/g, "");
+  if (!cleaned) return null;
+  let normalized = cleaned;
+  const hasComma = normalized.includes(",");
+  const hasDot = normalized.includes(".");
+  if (hasComma && hasDot) {
+    if (normalized.lastIndexOf(",") > normalized.lastIndexOf(".")) {
+      normalized = normalized.replace(/\./g, "").replace(",", ".");
+    } else {
+      normalized = normalized.replace(/,/g, "");
+    }
+  } else if (hasComma) {
+    normalized = normalized.replace(",", ".");
+  }
+  const num = Number(normalized);
+  return Number.isFinite(num) ? num : null;
+}
+
+function wallClockInTimezoneToUtcIso(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  second: number,
+  timezone: string
+): string | null {
+  const tz = resolveTimezone(timezone);
+  const guessMs = Date.UTC(year, month - 1, day, hour, minute, second);
+  if (Number.isNaN(guessMs)) return null;
+
+  const fmt = new Intl.DateTimeFormat("en-CA", {
+    timeZone: tz,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  });
+
+  const getOffsetMs = (ms: number) => {
+    const parts = fmt.formatToParts(new Date(ms));
+    const y = Number(parts.find((p) => p.type === "year")?.value ?? 0);
+    const m = Number(parts.find((p) => p.type === "month")?.value ?? 0);
+    const d = Number(parts.find((p) => p.type === "day")?.value ?? 0);
+    const h = Number(parts.find((p) => p.type === "hour")?.value ?? 0);
+    const min = Number(parts.find((p) => p.type === "minute")?.value ?? 0);
+    const sec = Number(parts.find((p) => p.type === "second")?.value ?? 0);
+    return Date.UTC(y, m - 1, d, h, min, sec) - ms;
+  };
+
+  const firstPass = guessMs - getOffsetMs(guessMs);
+  const secondPass = guessMs - getOffsetMs(firstPass);
+  return new Date(secondPass).toISOString();
+}
+
+/**
+ * Parses Exness/MT4/MT5/ISO timestamps into UTC ISO strings.
+ */
+export function parseCsvTimestamp(
+  raw: string,
+  csvTimezone: string = "UTC"
+): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  if (/(Z|[+-]\d{2}:?\d{2})$/i.test(trimmed)) {
+    const dt = new Date(trimmed);
+    return Number.isNaN(dt.getTime()) ? null : dt.toISOString();
+  }
+
+  let match =
+    /^(\d{4})[./-](\d{1,2})[./-](\d{1,2})(?:[T\s](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?/.exec(
+      trimmed
+    );
+  if (match) {
+    return wallClockInTimezoneToUtcIso(
+      Number(match[1]),
+      Number(match[2]),
+      Number(match[3]),
+      Number(match[4] ?? 0),
+      Number(match[5] ?? 0),
+      Number(match[6] ?? 0),
+      csvTimezone
+    );
+  }
+
+  match =
+    /^(\d{1,2})[./-](\d{1,2})[./-](\d{4})(?:\s+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?/.exec(
+      trimmed
+    );
+  if (match) {
+    return wallClockInTimezoneToUtcIso(
+      Number(match[3]),
+      Number(match[2]),
+      Number(match[1]),
+      Number(match[4] ?? 0),
+      Number(match[5] ?? 0),
+      Number(match[6] ?? 0),
+      csvTimezone
+    );
+  }
+
+  const fallback = new Date(trimmed);
+  return Number.isNaN(fallback.getTime()) ? null : fallback.toISOString();
+}
+
+export async function computeTradeImportHash(params: {
+  accountId: string;
+  ticket: string;
+  symbol: string;
+  direction: Direction;
+  lotSize: number;
+  openTimeIso: string;
+  closeTimeIso: string | null;
+  entryPrice: number;
+  pnlUsd: number | null;
+}): Promise<string> {
+  const canonical = [
+    params.accountId,
+    params.ticket.trim(),
+    params.symbol,
+    params.direction,
+    params.lotSize.toFixed(4),
+    params.openTimeIso,
+    params.closeTimeIso ?? "",
+    params.entryPrice.toFixed(6),
+    params.pnlUsd != null ? params.pnlUsd.toFixed(2) : "",
+  ].join("|");
+
+  const encoded = new TextEncoder().encode(canonical);
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", encoded);
+  const hex = Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  return `exness_v1:${hex}`;
+}
+
+export async function buildCsvImportCandidates(params: {
+  table: ParsedCsvTable;
+  mapping: CsvColumnMapping;
+  userId: string;
+  accountId: string;
+  pipSizeMap: PipSizeMap;
+  csvTimezone?: string;
+  stripExnessSuffix?: boolean;
+}): Promise<CsvImportCandidate[]> {
+  const {
+    table,
+    mapping,
+    userId,
+    accountId,
+    pipSizeMap,
+    csvTimezone = "UTC",
+    stripExnessSuffix = true,
+  } = params;
+
+  const colIndex = new Map<string, number>();
+  table.headers.forEach((h, i) => {
+    if (!colIndex.has(h)) colIndex.set(h, i);
+  });
+
+  const getVal = (row: string[], headerName: string): string => {
+    if (!headerName) return "";
+    const idx = colIndex.get(headerName);
+    return idx != null ? row[idx] ?? "" : "";
+  };
+
+  const candidates: CsvImportCandidate[] = [];
+
+  for (let idx = 0; idx < table.rows.length; idx++) {
+    const row = table.rows[idx];
+    const rowNumber = idx + 2;
+
+    const rawSymbol = getVal(row, mapping.symbol);
+    const rawDir = getVal(row, mapping.direction);
+    const rawLots = getVal(row, mapping.lot_size);
+    const rawOpen = getVal(row, mapping.open_time);
+    const rawClose = getVal(row, mapping.close_time);
+    const rawEntry = getVal(row, mapping.entry_price);
+    const rawExit = getVal(row, mapping.exit_price);
+    const rawSl = getVal(row, mapping.stop_loss);
+    const rawTp = getVal(row, mapping.take_profit);
+    const rawProfit = getVal(row, mapping.profit);
+    const rawComm = getVal(row, mapping.commission);
+    const rawSwap = getVal(row, mapping.swap);
+    const rawTicket = getVal(row, mapping.ticket);
+    const rawNotes = getVal(row, mapping.notes);
+
+    const summaryBase = `${rawSymbol || "?"} ${rawDir || "?"} ${rawLots || "?"}`;
+
+    const symbol = normalizeImportedSymbol(rawSymbol, stripExnessSuffix);
+    const direction = normalizeImportedDirection(rawDir);
+    if (!symbol || !direction) {
+      candidates.push({
+        rowNumber,
+        status: "skipped",
+        skipReason: `Non-trade or missing symbol/direction (${rawDir || rawSymbol || "empty"})`,
+        rawSummary: summaryBase,
+      });
+      continue;
+    }
+
+    const lotSize = parseLocaleCsvNumber(rawLots);
+    const entryPrice = parseLocaleCsvNumber(rawEntry);
+    const openTimeIso = parseCsvTimestamp(rawOpen, csvTimezone);
+    if (
+      lotSize == null ||
+      lotSize <= 0 ||
+      entryPrice == null ||
+      entryPrice <= 0 ||
+      !openTimeIso
+    ) {
+      candidates.push({
+        rowNumber,
+        status: "skipped",
+        skipReason: "Missing or invalid lot size, entry price, or open time",
+        rawSummary: summaryBase,
+      });
+      continue;
+    }
+
+    const closeTimeIso = rawClose ? parseCsvTimestamp(rawClose, csvTimezone) : null;
+    const exitPrice = rawExit ? parseLocaleCsvNumber(rawExit) : null;
+    const slParsed = rawSl ? parseLocaleCsvNumber(rawSl) : null;
+    const stopLoss = slParsed != null && slParsed > 0 ? slParsed : null;
+    const tpParsed = rawTp ? parseLocaleCsvNumber(rawTp) : null;
+    const takeProfit = tpParsed != null && tpParsed > 0 ? tpParsed : null;
+
+    const profitNum = rawProfit ? parseLocaleCsvNumber(rawProfit) : null;
+    const commNum = rawComm ? parseLocaleCsvNumber(rawComm) ?? 0 : 0;
+    const swapNum = rawSwap ? parseLocaleCsvNumber(rawSwap) ?? 0 : 0;
+    const pnlUsd =
+      profitNum != null ? roundTo(profitNum + commNum + swapNum, 2) : null;
+
+    const pipSize = getPipSize(symbol, pipSizeMap);
+    const slPips =
+      stopLoss != null ? calculatePips(entryPrice, stopLoss, pipSize) : null;
+    const tpPips =
+      takeProfit != null ? calculatePips(entryPrice, takeProfit, pipSize) : null;
+    const riskUsd =
+      slPips != null && slPips > 0
+        ? calculateRiskUsdFromLot({ lotSize, slPips, symbol, pipSize })
+        : null;
+    const rMultiple = calculateRMultiple(pnlUsd, riskUsd);
+
+    const importHash = await computeTradeImportHash({
+      accountId,
+      ticket: rawTicket,
+      symbol,
+      direction,
+      lotSize,
+      openTimeIso,
+      closeTimeIso,
+      entryPrice,
+      pnlUsd,
+    });
+
+    const trade: TradeInsert = {
+      user_id: userId,
+      account_id: accountId,
+      symbol,
+      direction,
+      lot_size: lotSize,
+      open_time: openTimeIso,
+      close_time: closeTimeIso,
+      entry_price: entryPrice,
+      exit_price: exitPrice != null && exitPrice > 0 ? exitPrice : null,
+      stop_loss: stopLoss,
+      take_profit: takeProfit,
+      pnl_usd: pnlUsd,
+      sl_pips: slPips,
+      tp_pips: tpPips,
+      risk_usd: riskUsd,
+      r_multiple: rMultiple,
+      session: null,
+      htf_bias: null,
+      entry_type: null,
+      notes: rawNotes.trim() || null,
+      import_hash: importHash,
+      is_sample: false,
+    };
+
+    candidates.push({
+      rowNumber,
+      status: "ready",
+      rawSummary: `${symbol} ${direction.toUpperCase()} ${lotSize.toFixed(2)} · ${
+        pnlUsd != null
+          ? `${pnlUsd >= 0 ? "+" : "-"}$${Math.abs(pnlUsd).toFixed(2)}`
+          : "Open"
+      }`,
+      importHash,
+      trade,
+    });
+  }
+
+  return candidates;
+}
+
+function escapeCsvCell(value: unknown): string {
+  if (value == null) return "";
+  const str = String(value);
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+/**
+ * Exports full trade records (with account name & type) to RFC-4180 CSV for offline backup.
+ */
+export function exportTradesToCsv(
+  trades: readonly TradeRow[],
+  accounts: readonly AccountRow[]
+): string {
+  const accountMap = new Map<string, AccountRow>();
+  for (const acc of accounts) {
+    accountMap.set(acc.id, acc);
+  }
+
+  const headers = [
+    "id",
+    "account_id",
+    "account_name",
+    "account_type",
+    "symbol",
+    "direction",
+    "lot_size",
+    "open_time",
+    "close_time",
+    "entry_price",
+    "exit_price",
+    "stop_loss",
+    "take_profit",
+    "pnl_usd",
+    "sl_pips",
+    "tp_pips",
+    "risk_usd",
+    "r_multiple",
+    "session",
+    "htf_bias",
+    "bias_flip_recent",
+    "entry_type",
+    "zone_correct",
+    "liquidity_target",
+    "be_hit",
+    "partial_taken",
+    "reached_tp_after_exit",
+    "checklist_passed",
+    "checklist_items",
+    "followed_plan",
+    "mental_state_before",
+    "emotion_tags_before",
+    "emotion_tags_after",
+    "what_i_felt_during",
+    "mistake_tags",
+    "mistake_explanation",
+    "lesson_learned",
+    "notes",
+    "is_sample",
+    "import_hash",
+    "created_at",
+  ];
+
+  const lines = [headers.join(",")];
+  for (const t of trades) {
+    const acc = accountMap.get(t.account_id);
+    const items: ChecklistItems = t.checklist_items ?? {};
+    const rowValues = [
+      t.id,
+      t.account_id,
+      acc?.name ?? "",
+      acc?.type ?? "",
+      t.symbol,
+      t.direction,
+      t.lot_size,
+      t.open_time,
+      t.close_time,
+      t.entry_price,
+      t.exit_price,
+      t.stop_loss,
+      t.take_profit,
+      t.pnl_usd,
+      t.sl_pips,
+      t.tp_pips,
+      t.risk_usd,
+      t.r_multiple,
+      t.session,
+      t.htf_bias,
+      t.bias_flip_recent,
+      t.entry_type,
+      t.zone_correct,
+      t.liquidity_target,
+      t.be_hit,
+      t.partial_taken,
+      t.reached_tp_after_exit,
+      t.checklist_passed,
+      JSON.stringify(items),
+      t.followed_plan,
+      t.mental_state_before,
+      (t.emotion_tags_before ?? []).join("; "),
+      (t.emotion_tags_after ?? []).join("; "),
+      t.what_i_felt_during,
+      (t.mistake_tags ?? []).join("; "),
+      t.mistake_explanation,
+      t.lesson_learned,
+      t.notes,
+      t.is_sample,
+      t.import_hash,
+      t.created_at,
+    ];
+    lines.push(rowValues.map(escapeCsvCell).join(","));
+  }
+
+  return lines.join("\r\n");
 }

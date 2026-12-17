@@ -8,6 +8,8 @@ import {
   analyzeMistakeCosts,
   analyzePlannedVsAchievedRR,
   analyzeStreaks,
+  autoDetectExnessMapping,
+  buildCsvImportCandidates,
   buildDailyPnlMap,
   buildDashboardBreakdowns,
   buildEdgeAnalytics,
@@ -15,6 +17,7 @@ import {
   buildMonthCalendarGrid,
   buildTimeHeatmap,
   buildWeeklyMistakeSeries,
+  buildWeeklyReviewSummary,
   calculateAccountBalance,
   calculateGrossPnlUsd,
   calculateMaxDrawdown,
@@ -26,6 +29,8 @@ import {
   calculateRMultiple,
   classifyTradeOutcome,
   countMistakeOccurrences,
+  evaluateAccountGuardrails,
+  exportTradesToCsv,
   filterDashboardTrades,
   formatDateKeyInTimezone,
   getContractSize,
@@ -34,7 +39,12 @@ import {
   getPipValueForLot,
   getPipValuePerLot,
   getSupportedIanaTimezones,
+  getWeekBoundsForDateKey,
   isValidIanaTimezone,
+  normalizeImportedSymbol,
+  parseCsvText,
+  parseCsvTimestamp,
+  shiftDateKey,
   summarizeDashboardStats,
   summarizePortfolio,
   type AnalyticsTradeInput,
@@ -43,7 +53,9 @@ import {
   type ClosedPsychologyTrade,
   type DashboardTradeInput,
   type PsychologyTradeInput,
+  type ReviewTradeInput,
 } from "./calculations.ts";
+import type { AccountRow, TradeRow } from "../../types/database.ts";
 
 describe("pip size and contract math", () => {
   it("resolves symbol pip sizes and contract sizes", () => {
@@ -888,5 +900,345 @@ describe("Phase 6: Psychology analytics, tilt & weaknesses", () => {
     const nov23Week = series.find((w) => w.weekStartKey === "2026-11-23");
     assert.equal(nov23Week?.totalCount, 3);
     assert.equal(nov23Week?.linkedCount, 2);
+  });
+});
+
+function makeReviewTrade(
+  overrides: Partial<ReviewTradeInput> & { id: string }
+): ReviewTradeInput {
+  return {
+    symbol: "XAUUSD",
+    direction: "buy",
+    open_time: "2026-12-15T07:00:00Z",
+    close_time: "2026-12-15T09:00:00Z",
+    pnl_usd: 50,
+    risk_usd: 25,
+    r_multiple: 2,
+    session: "London",
+    entry_type: "FVG",
+    checklist_passed: true,
+    followed_plan: true,
+    emotion_tags_before: ["calm"],
+    emotion_tags_after: ["relieved"],
+    mistake_tags: [],
+    is_sample: false,
+    ...overrides,
+  };
+}
+
+describe("Phase 7: Guardrails, cooldown & weekly review summary", () => {
+  it("detects 2+ consecutive losses cooldown and daily guardrail breaches", () => {
+    const now = new Date("2026-12-17T11:00:00Z"); // 14:00 Africa/Nairobi
+    const trades: DashboardTradeInput[] = [
+      makeTrade({
+        id: "g1",
+        open_time: "2026-12-16T08:00:00Z",
+        close_time: "2026-12-16T10:00:00Z",
+        pnl_usd: 80,
+        risk_usd: 40,
+        r_multiple: 2,
+      }),
+      makeTrade({
+        id: "g2",
+        open_time: "2026-12-17T06:00:00Z",
+        close_time: "2026-12-17T07:30:00Z",
+        pnl_usd: -60,
+        risk_usd: 60, // breaches maxRiskPerTradeUsd = 50
+        r_multiple: -1,
+      }),
+      makeTrade({
+        id: "g3",
+        open_time: "2026-12-17T08:00:00Z",
+        close_time: "2026-12-17T09:00:00Z",
+        pnl_usd: -50, // today's closed loss = -110 -> breaches 100 daily loss
+        risk_usd: 50,
+        r_multiple: -1,
+      }),
+      makeTrade({
+        id: "g4",
+        open_time: "2026-12-17T09:30:00Z",
+        close_time: null, // open trade today counts toward trades/day!
+        pnl_usd: null,
+        risk_usd: 30,
+      }),
+      makeTrade({
+        id: "g5",
+        open_time: "2026-12-17T10:00:00Z",
+        close_time: null, // 4th trade today -> breaches maxTradesPerDay = 3
+        pnl_usd: null,
+        risk_usd: 30,
+      }),
+      makeTrade({
+        id: "sample_ignored",
+        open_time: "2026-12-17T10:15:00Z",
+        close_time: "2026-12-17T10:30:00Z",
+        pnl_usd: 500, // should NOT break real loss streak when includeSample=false
+        risk_usd: 20,
+        is_sample: true,
+      }),
+    ];
+
+    const evalRes = evaluateAccountGuardrails(trades, {
+      timezone: "Africa/Nairobi",
+      breakevenThresholdUsd: 0.5,
+      maxRiskPerTradeUsd: 50,
+      maxDailyLossUsd: 100,
+      maxTradesPerDay: 3,
+      includeSample: false,
+      now,
+    });
+
+    assert.equal(evalRes.currentConsecutiveLosses, 2);
+    assert.equal(evalRes.cooldownActive, true);
+    assert.equal(evalRes.todayTradeCount, 4);
+    assert.equal(evalRes.todayClosedPnlUsd, -110);
+    assert.equal(evalRes.todayLossUsd, 110);
+    assert.equal(evalRes.riskPerTradeBreached, true);
+    assert.equal(evalRes.dailyLossBreached, true);
+    assert.equal(evalRes.tradesPerDayBreached, true);
+    assert.equal(evalRes.anyBreach, true);
+    assert.equal(evalRes.breachMessages.length, 3);
+  });
+
+  it("summarizes weekly review metrics, top 3 mistakes, loss emotions, and best/worst days", () => {
+    const bounds = getWeekBoundsForDateKey("2026-12-17");
+    assert.deepEqual(bounds, {
+      weekStartKey: "2026-12-14",
+      weekEndKey: "2026-12-20",
+    });
+    assert.equal(shiftDateKey(bounds.weekStartKey, -7), "2026-12-07");
+
+    const trades: ReviewTradeInput[] = [
+      makeReviewTrade({
+        id: "w1",
+        close_time: "2026-12-14T10:00:00Z",
+        pnl_usd: 100,
+        risk_usd: 25,
+        r_multiple: 4,
+        followed_plan: true,
+        checklist_passed: true,
+        emotion_tags_before: ["calm"],
+        mistake_tags: [],
+      }),
+      makeReviewTrade({
+        id: "w2",
+        close_time: "2026-12-15T10:00:00Z",
+        pnl_usd: -25,
+        risk_usd: 25,
+        r_multiple: -1,
+        followed_plan: false,
+        checklist_passed: false,
+        emotion_tags_before: ["impatient", "FOMO"],
+        mistake_tags: ["early entry", "FOMO entry"],
+      }),
+      makeReviewTrade({
+        id: "w3",
+        close_time: "2026-12-15T14:00:00Z",
+        pnl_usd: -35,
+        risk_usd: 35,
+        r_multiple: -1,
+        followed_plan: false,
+        checklist_passed: false,
+        emotion_tags_before: ["impatient"],
+        mistake_tags: ["early entry", "revenge trade"],
+      }),
+      makeReviewTrade({
+        id: "w4",
+        close_time: "2026-12-16T10:00:00Z",
+        pnl_usd: 0.2,
+        risk_usd: 25,
+        r_multiple: 0.008,
+        followed_plan: true,
+        checklist_passed: true,
+        emotion_tags_before: ["calm"],
+        mistake_tags: ["closed too early"],
+      }),
+      makeReviewTrade({
+        id: "w5",
+        close_time: "2026-12-16T14:00:00Z",
+        pnl_usd: -10,
+        risk_usd: 25,
+        r_multiple: -0.4,
+        followed_plan: true,
+        checklist_passed: true,
+        emotion_tags_before: ["anxious"],
+        mistake_tags: ["moved SL"],
+      }),
+      // Out of week trade (should be ignored)
+      makeReviewTrade({
+        id: "outside",
+        close_time: "2026-12-12T10:00:00Z",
+        pnl_usd: 500,
+      }),
+    ];
+
+    const summary = buildWeeklyReviewSummary(trades, {
+      weekStartKey: bounds.weekStartKey,
+      weekEndKey: bounds.weekEndKey,
+      timezone: "Africa/Nairobi",
+      breakevenThresholdUsd: 0.5,
+    });
+
+    assert.equal(summary.totalTrades, 5);
+    assert.equal(summary.wins, 1);
+    assert.equal(summary.losses, 3);
+    assert.equal(summary.breakevens, 1);
+    assert.equal(summary.netPnlUsd, 30.2);
+    assert.equal(summary.followedPlanCount, 3);
+    assert.equal(summary.followedPlanPercent, 60);
+    assert.equal(summary.topMistakes.length, 3);
+    assert.equal(summary.topMistakes[0].tag, "early entry");
+    assert.equal(summary.topMistakes[0].count, 2);
+    assert.equal(summary.lossLinkedEmotions[0].tag, "impatient");
+    assert.equal(summary.lossLinkedEmotions[0].lossCount, 2);
+    assert.deepEqual(summary.bestDay, {
+      dateKey: "2026-12-14",
+      netPnlUsd: 100,
+      tradeCount: 1,
+    });
+    assert.deepEqual(summary.worstDay, {
+      dateKey: "2026-12-15",
+      netPnlUsd: -60,
+      tradeCount: 2,
+    });
+  });
+});
+
+describe("Phase 8: Exness CSV import and backup export", () => {
+  it("parses CSV/semicolon exports, detects Exness headers, and handles non-trade rows", async () => {
+    const csv = [
+      "Ticket;Open Time;Type;Volume;Symbol;Open Price;S/L;T/P;Close Time;Close Price;Commission;Swap;Profit;Comment",
+      "1048291;2026.12.01 10:00:00;buy;0.02;XAUUSDm;2650.00;2645.00;2670.00;2026.12.01 13:00:00;2670.00;-0.30;-0.20;40.50;London FVG",
+      "1048292;2026.12.01 14:00:00;sell;0.05;EURUSD;1.0850;0;0;2026.12.01 15:00:00;1.0860;0;0;-50.00;",
+      "1048293;2026.12.01 16:00:00;balance;0;;0;0;0;2026.12.01 16:00:00;0;0;0;500.00;Deposit",
+    ].join("\n");
+
+    const table = parseCsvText(csv);
+    assert.equal(table.delimiter, ";");
+    assert.equal(table.rows.length, 3);
+
+    const mapping = autoDetectExnessMapping(table.headers);
+    assert.equal(mapping.symbol, "Symbol");
+    assert.equal(mapping.direction, "Type");
+    assert.equal(mapping.lot_size, "Volume");
+    assert.equal(mapping.stop_loss, "S/L");
+    assert.equal(mapping.profit, "Profit");
+
+    const candidates = await buildCsvImportCandidates({
+      table,
+      mapping,
+      userId: "user-1",
+      accountId: "acc-1",
+      pipSizeMap: { XAUUSD: 0.1, EURUSD: 0.0001 },
+      csvTimezone: "UTC",
+      stripExnessSuffix: true,
+    });
+
+    assert.equal(candidates.length, 3);
+    assert.equal(candidates[0].status, "ready");
+    assert.equal(candidates[0].trade?.symbol, "XAUUSD");
+    assert.equal(candidates[0].trade?.direction, "buy");
+    assert.equal(candidates[0].trade?.pnl_usd, 40);
+    assert.equal(candidates[0].trade?.sl_pips, 50);
+    assert.equal(candidates[0].trade?.risk_usd, 10);
+    assert.equal(candidates[0].trade?.r_multiple, 4);
+    assert.equal(candidates[0].trade?.session, null);
+    assert.equal(candidates[0].trade?.htf_bias, null);
+    assert.equal(candidates[0].trade?.entry_type, null);
+    assert.ok(candidates[0].importHash?.startsWith("exness_v1:"));
+
+    assert.equal(candidates[1].status, "ready");
+    assert.equal(candidates[1].trade?.stop_loss, null);
+    assert.equal(candidates[1].trade?.risk_usd, null);
+
+    assert.equal(candidates[2].status, "skipped");
+
+    const reRun = await buildCsvImportCandidates({
+      table,
+      mapping,
+      userId: "user-1",
+      accountId: "acc-1",
+      pipSizeMap: { XAUUSD: 0.1, EURUSD: 0.0001 },
+      csvTimezone: "UTC",
+      stripExnessSuffix: true,
+    });
+    assert.equal(reRun[0].importHash, candidates[0].importHash);
+  });
+
+  it("normalizes symbols and converts local CSV timestamps accurately", () => {
+    assert.equal(normalizeImportedSymbol("XAUUSDm", true), "XAUUSD");
+    assert.equal(normalizeImportedSymbol("XAUUSDm", false), "XAUUSDM");
+    assert.equal(
+      parseCsvTimestamp("2026.12.01 03:00:00", "Africa/Nairobi"),
+      "2026-12-01T00:00:00.000Z"
+    );
+  });
+
+  it("exports all trades into RFC-4180 CSV backup", () => {
+    const accounts: AccountRow[] = [
+      {
+        id: "acc-1",
+        user_id: "user-1",
+        name: "Exness Demo",
+        type: "demo",
+        broker: "Exness",
+        starting_balance: 500,
+        currency: "USD",
+        is_archived: false,
+        created_at: "2026-12-01T00:00:00Z",
+      },
+    ];
+    const trades: TradeRow[] = [
+      {
+        id: "t-1",
+        user_id: "user-1",
+        account_id: "acc-1",
+        symbol: "XAUUSD",
+        direction: "sell",
+        lot_size: 0.02,
+        open_time: "2026-12-01T08:00:00Z",
+        close_time: "2026-12-01T10:00:00Z",
+        entry_price: 2650,
+        exit_price: 2630,
+        stop_loss: 2655,
+        take_profit: 2630,
+        pnl_usd: 40,
+        sl_pips: 50,
+        tp_pips: 200,
+        risk_usd: 10,
+        r_multiple: 4,
+        session: "London",
+        htf_bias: "bearish",
+        bias_flip_recent: false,
+        entry_type: "FVG",
+        zone_correct: true,
+        liquidity_target: true,
+        be_hit: false,
+        partial_taken: true,
+        reached_tp_after_exit: false,
+        checklist_passed: true,
+        checklist_items: { htf_bias_confirmed: true },
+        followed_plan: true,
+        mental_state_before: 2,
+        emotion_tags_before: ["calm"],
+        emotion_tags_after: ["relieved"],
+        what_i_felt_during: null,
+        mistake_tags: [],
+        mistake_explanation: null,
+        lesson_learned: "Wait for 15M mitigation, \"no\" rushing",
+        notes: "Clean setup",
+        is_sample: false,
+        import_hash: null,
+        created_at: "2026-12-01T08:00:00Z",
+        updated_at: "2026-12-01T10:00:00Z",
+      },
+    ];
+
+    const exported = exportTradesToCsv(trades, accounts);
+    const parsedBack = parseCsvText(exported);
+    assert.equal(parsedBack.rows.length, 1);
+    assert.equal(parsedBack.rows[0][2], "Exness Demo");
+    assert.equal(parsedBack.rows[0][4], "XAUUSD");
+    assert.ok(exported.includes('""no"" rushing'));
   });
 });
