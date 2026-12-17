@@ -22,6 +22,7 @@ import {
   type CsvImportCandidate,
   type ParsedCsvTable,
 } from "@/lib/trading/calculations";
+import { CollapsibleSection } from "@/components/ui/collapsible-section";
 
 type CsvImportExportProps = {
   userId: string;
@@ -312,20 +313,14 @@ export function CsvImportExport({
   return (
     <div id="csv-tools" className="space-y-6">
       {/* CSV Backup Export */}
-      <section className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Download className="h-4 w-4 text-emerald-400" />
-            <div>
-              <h2 className="text-sm font-semibold text-zinc-100">
-                CSV Backup Export
-              </h2>
-              <p className="text-xs text-zinc-500">
-                Download a complete backup of all trade fields (free Supabase plans have no automatic backups)
-              </p>
-            </div>
-          </div>
-
+      <CollapsibleSection
+        title="CSV Backup Export"
+        subtitle="Download a complete backup of all trade fields (free Supabase plans have no automatic backups)"
+        icon={<Download className="h-4 w-4 text-emerald-400" />}
+        storageKey="tradelog:settings:csv-export"
+        defaultOpen
+        contentClassName="border-t border-zinc-800/70 p-5 space-y-4"
+        headerActions={
           <button
             type="button"
             disabled={exporting}
@@ -339,7 +334,8 @@ export function CsvImportExport({
             )}
             Download CSV Backup
           </button>
-        </div>
+        }
+      >
 
         <div className="flex flex-wrap items-center gap-3">
           <div>
@@ -392,21 +388,17 @@ export function CsvImportExport({
             {exportMessage}
           </div>
         )}
-      </section>
+      </CollapsibleSection>
 
       {/* Exness CSV Import */}
-      <section className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5 space-y-4">
-        <div className="flex items-center gap-2">
-          <FileSpreadsheet className="h-4 w-4 text-sky-400" />
-          <div>
-            <h2 className="text-sm font-semibold text-zinc-100">
-              Exness CSV Trade History Import
-            </h2>
-            <p className="text-xs text-zinc-500">
-              Upload your Exness / MT4 / MT5 CSV export, verify column mapping, and prevent duplicate imports
-            </p>
-          </div>
-        </div>
+      <CollapsibleSection
+        title="Exness CSV Trade History Import"
+        subtitle="Upload your Exness / MT4 / MT5 CSV export, verify column mapping, and prevent duplicate imports"
+        icon={<FileSpreadsheet className="h-4 w-4 text-sky-400" />}
+        storageKey="tradelog:settings:csv-import"
+        defaultOpen
+        contentClassName="border-t border-zinc-800/70 p-5 space-y-4"
+      >
 
         {accounts.length === 0 ? (
           <p className="text-xs text-zinc-400">
@@ -649,7 +641,7 @@ export function CsvImportExport({
             )}
           </div>
         )}
-      </section>
+      </CollapsibleSection>
     </div>
   );
 }

@@ -5,6 +5,8 @@ import Link from "next/link";
 import {
   AlertTriangle,
   BarChart3,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Loader2,
   Plus,
   RefreshCw,
@@ -30,6 +32,23 @@ import { GroupPerformanceTable } from "./group-performance-section";
 import { RRAndBeSection } from "./rr-and-be-section";
 import { TimeHeatmapSection } from "./time-heatmap-section";
 import { StreaksSection } from "./streaks-section";
+import { DateRangePills } from "@/components/ui/date-range-pills";
+import { setPersistedBooleans } from "@/lib/ui/use-persisted-state";
+
+const ANALYTICS_SECTION_KEYS = [
+  "tradelog:analytics:entry-type",
+  "tradelog:analytics:session",
+  "tradelog:analytics:direction",
+  "tradelog:analytics:htf-bias",
+  "tradelog:analytics:bias-flip",
+  "tradelog:analytics:followed-plan",
+  "tradelog:analytics:zone-correct",
+  "tradelog:analytics:checklist",
+  "tradelog:analytics:rr",
+  "tradelog:analytics:be-cost",
+  "tradelog:analytics:heatmap",
+  "tradelog:analytics:streaks",
+] as const;
 
 type AnalyticsClientProps = {
   activeAccount: AccountRow | null;
@@ -230,61 +249,16 @@ export function AnalyticsClient({
 
       {/* Filters bar */}
       <div className="flex flex-wrap items-end gap-3 rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-4">
-        <div>
-          <label
-            htmlFor="analytics-date-range"
-            className="block text-[11px] font-medium uppercase tracking-wider text-zinc-500"
-          >
-            Date Range
-          </label>
-          <select
-            id="analytics-date-range"
-            value={preset}
-            onChange={(e) => setPreset(e.target.value as DateRangePreset)}
-            className="mt-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-medium text-zinc-200 focus:border-emerald-500/60 focus:outline-none"
-          >
-            <option value="this_week">This Week</option>
-            <option value="this_month">This Month</option>
-            <option value="last_30_days">Last 30 Days</option>
-            <option value="all_time">All Time</option>
-            <option value="custom">Custom</option>
-          </select>
-        </div>
-
-        {preset === "custom" && (
-          <>
-            <div>
-              <label
-                htmlFor="analytics-start-date"
-                className="block text-[11px] font-medium uppercase tracking-wider text-zinc-500"
-              >
-                From ({timezone})
-              </label>
-              <input
-                id="analytics-start-date"
-                type="date"
-                value={customStart}
-                onChange={(e) => setCustomStart(e.target.value)}
-                className="mt-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-200 focus:border-emerald-500/60 focus:outline-none"
-              />
-            </div>
-            <div>
-              <label
-                htmlFor="analytics-end-date"
-                className="block text-[11px] font-medium uppercase tracking-wider text-zinc-500"
-              >
-                To ({timezone})
-              </label>
-              <input
-                id="analytics-end-date"
-                type="date"
-                value={customEnd}
-                onChange={(e) => setCustomEnd(e.target.value)}
-                className="mt-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-200 focus:border-emerald-500/60 focus:outline-none"
-              />
-            </div>
-          </>
-        )}
+        <DateRangePills
+          idPrefix="analytics"
+          preset={preset}
+          onPresetChange={setPreset}
+          customStart={customStart}
+          customEnd={customEnd}
+          onCustomStartChange={setCustomStart}
+          onCustomEndChange={setCustomEnd}
+          timezone={timezone}
+        />
 
         <div>
           <label
@@ -318,19 +292,47 @@ export function AnalyticsClient({
           Include sample data
         </label>
 
-        <button
-          type="button"
-          disabled={loading}
-          onClick={() => void fetchFilteredTrades()}
-          className="ml-auto inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-medium text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200 disabled:opacity-50"
-        >
-          {loading ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
-          ) : (
-            <RefreshCw className="h-3.5 w-3.5" />
-          )}
-          {loading ? "Updating…" : "Refresh"}
-        </button>
+        <div className="ml-auto flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              const updates: Record<string, boolean> = {};
+              for (const k of ANALYTICS_SECTION_KEYS) updates[k] = true;
+              setPersistedBooleans(updates);
+            }}
+            title="Expand all analytics sections"
+            className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-2 text-xs text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200"
+          >
+            <ChevronsUpDown className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Expand</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const updates: Record<string, boolean> = {};
+              for (const k of ANALYTICS_SECTION_KEYS) updates[k] = false;
+              setPersistedBooleans(updates);
+            }}
+            title="Collapse all analytics sections"
+            className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-2 text-xs text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200"
+          >
+            <ChevronsDownUp className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Collapse</span>
+          </button>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void fetchFilteredTrades()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-medium text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200 disabled:opacity-50"
+          >
+            {loading ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
+            ) : (
+              <RefreshCw className="h-3.5 w-3.5" />
+            )}
+            {loading ? "Updating…" : "Refresh"}
+          </button>
+        </div>
       </div>
 
       {/* Error banner */}
@@ -414,6 +416,7 @@ export function AnalyticsClient({
             subtitle="Shows which 15M entry model generates positive Average R and Profit Factor"
             rows={edge.byEntryType}
             showAvgRChart
+            storageKey="tradelog:analytics:entry-type"
           />
 
           {/* 2. Session, Direction, 4H Bias */}
@@ -423,17 +426,20 @@ export function AnalyticsClient({
               subtitle="Asia, London, New York, and Untagged"
               rows={edge.bySession}
               showAvgRChart
+              storageKey="tradelog:analytics:session"
             />
             <div className="space-y-4">
               <GroupPerformanceTable
                 title="Performance by Direction"
                 subtitle="Buy vs Sell execution"
                 rows={edge.byDirection}
+                storageKey="tradelog:analytics:direction"
               />
               <GroupPerformanceTable
                 title="Performance by 4H Bias"
                 subtitle="Bullish vs Bearish vs Untagged"
                 rows={edge.byHtfBias}
+                storageKey="tradelog:analytics:htf-bias"
               />
             </div>
           </div>
@@ -445,12 +451,14 @@ export function AnalyticsClient({
               subtitle="Check if trading right after a 4H bias shift performs worse than mid-trend"
               rows={edge.byBiasFlip}
               showAvgRChart
+              storageKey="tradelog:analytics:bias-flip"
             />
             <GroupPerformanceTable
               title="Followed Plan vs Broke Plan"
               subtitle="Your single biggest honesty metric — edge with discipline vs without"
               rows={edge.byFollowedPlan}
               showAvgRChart
+              storageKey="tradelog:analytics:followed-plan"
             />
           </div>
 
@@ -460,11 +468,13 @@ export function AnalyticsClient({
               title="Premium / Discount Zone Alignment"
               subtitle="FVG/zone in discount for buys or premium for sells"
               rows={edge.byZoneCorrect}
+              storageKey="tradelog:analytics:zone-correct"
             />
             <GroupPerformanceTable
               title="Pre-Trade Checklist Adherence"
               subtitle="Checklist Passed vs Skipped Checklist"
               rows={edge.byChecklistPassed}
+              storageKey="tradelog:analytics:checklist"
             />
           </div>
 

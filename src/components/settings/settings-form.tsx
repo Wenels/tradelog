@@ -4,6 +4,8 @@ import { useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import {
   CheckCircle2,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Clock,
   Globe,
   HardDrive,
@@ -27,6 +29,18 @@ import {
   normalizeSymbol,
 } from "@/lib/trading/calculations";
 import { CsvImportExport } from "./csv-import-export";
+import { CollapsibleSection } from "@/components/ui/collapsible-section";
+import { setPersistedBooleans } from "@/lib/ui/use-persisted-state";
+
+const SETTINGS_SECTION_KEYS = [
+  "tradelog:settings:storage",
+  "tradelog:settings:timezone",
+  "tradelog:settings:guardrails",
+  "tradelog:settings:pips",
+  "tradelog:settings:mistakes",
+  "tradelog:settings:csv-export",
+  "tradelog:settings:csv-import",
+] as const;
 
 const FREE_STORAGE_LIMIT_BYTES = 1024 * 1024 * 1024; // 1 GB Supabase free tier
 
@@ -269,30 +283,62 @@ export function SettingsForm({
   return (
     <div className="space-y-8">
       <form onSubmit={handleSubmit} className="space-y-6">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">
-            Settings, Import &amp; Backup
-          </h1>
-          <p className="mt-1 text-sm text-zinc-400">
-            Configure your local timezone, breakeven threshold, risk guardrails, symbol pip sizes, custom mistake tags, and Exness CSV import/export.
-          </p>
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">
+              Settings, Import &amp; Backup
+            </h1>
+            <p className="mt-1 text-sm text-zinc-400">
+              Configure your local timezone, breakeven threshold, risk guardrails, symbol pip sizes, custom mistake tags, and Exness CSV import/export.
+            </p>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                const updates: Record<string, boolean> = {};
+                for (const k of SETTINGS_SECTION_KEYS) updates[k] = true;
+                setPersistedBooleans(updates);
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200"
+            >
+              <ChevronsUpDown className="h-3.5 w-3.5" />
+              Expand All
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const updates: Record<string, boolean> = {};
+                for (const k of SETTINGS_SECTION_KEYS) updates[k] = false;
+                setPersistedBooleans(updates);
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200"
+            >
+              <ChevronsDownUp className="h-3.5 w-3.5" />
+              Collapse All
+            </button>
+          </div>
         </div>
 
         {/* Storage Usage Indicator */}
-        <section className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <HardDrive className="h-4 w-4 text-sky-400" />
-              <h2 className="text-sm font-semibold text-zinc-100">
-                Screenshot Storage Usage (Free 1 GB Bucket)
-              </h2>
-            </div>
-            <span className="font-mono text-xs text-zinc-300">
-              {formatStorageSize(totalStorageBytes)} / 1.00 GB ({storagePercent.toFixed(1)}%) ·{" "}
-              {screenshotCount} screenshot{screenshotCount === 1 ? "" : "s"}
+        <CollapsibleSection
+          title="Screenshot Storage Usage (Free 1 GB Bucket)"
+          icon={<HardDrive className="h-4 w-4 text-sky-400" />}
+          storageKey="tradelog:settings:storage"
+          defaultOpen
+          summary={
+            <span className="rounded-full bg-zinc-800 px-2 py-0.5 font-mono text-[11px] text-zinc-300">
+              {formatStorageSize(totalStorageBytes)} / 1.00 GB ({storagePercent.toFixed(1)}%)
+            </span>
+          }
+        >
+          <div className="mb-2 flex items-center justify-between text-xs text-zinc-400">
+            <span>{screenshotCount} screenshot{screenshotCount === 1 ? "" : "s"} stored</span>
+            <span className="font-mono text-zinc-300">
+              {formatStorageSize(totalStorageBytes)} / 1.00 GB ({storagePercent.toFixed(1)}%)
             </span>
           </div>
-          <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-zinc-800">
+          <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-800">
             <div
               className={`h-full rounded-full transition-all ${
                 storagePercent >= 90
@@ -307,7 +353,7 @@ export function SettingsForm({
           <p className="mt-2 text-[11px] text-zinc-500">
             Uploads are automatically resized (&le; 1600px) and compressed as WebP to stay well within Supabase&apos;s 1 GB free tier.
           </p>
-        </section>
+        </CollapsibleSection>
 
       {errorMessage && (
         <div
@@ -329,13 +375,17 @@ export function SettingsForm({
       )}
 
       {/* Timezone & Dashboard Metrics */}
-      <section className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5">
-        <div className="mb-4 flex items-center gap-2">
-          <Globe className="h-4 w-4 text-emerald-400" />
-          <h2 className="text-sm font-semibold text-zinc-100">
-            Timezone &amp; Dashboard Rules
-          </h2>
-        </div>
+      <CollapsibleSection
+        title="Timezone & Dashboard Rules"
+        icon={<Globe className="h-4 w-4 text-emerald-400" />}
+        storageKey="tradelog:settings:timezone"
+        defaultOpen
+        summary={
+          <span className="rounded-full bg-zinc-800 px-2 py-0.5 font-mono text-[11px] text-zinc-300">
+            {trimmedTz || "Invalid"} · BE &le; ${Number(breakevenThreshold || 0).toFixed(2)}
+          </span>
+        }
+      >
 
         <div className="grid gap-5 md:grid-cols-2">
           <div>
@@ -424,16 +474,20 @@ export function SettingsForm({
             </p>
           </div>
         </div>
-      </section>
+      </CollapsibleSection>
 
       {/* Risk Guardrails */}
-      <section className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5">
-        <div className="mb-4 flex items-center gap-2">
-          <ShieldAlert className="h-4 w-4 text-amber-400" />
-          <h2 className="text-sm font-semibold text-zinc-100">
-            Risk Guardrails
-          </h2>
-        </div>
+      <CollapsibleSection
+        title="Risk Guardrails"
+        icon={<ShieldAlert className="h-4 w-4 text-amber-400" />}
+        storageKey="tradelog:settings:guardrails"
+        defaultOpen
+        summary={
+          <span className="rounded-full bg-zinc-800 px-2 py-0.5 font-mono text-[11px] text-zinc-300">
+            ${maxRiskPerTrade}/trade · -${maxDailyLoss}/day · {maxTradesPerDay} max
+          </span>
+        }
+      >
 
         <div className="grid gap-4 sm:grid-cols-3">
           <div>
@@ -488,19 +542,20 @@ export function SettingsForm({
             />
           </div>
         </div>
-      </section>
+      </CollapsibleSection>
 
       {/* Symbol Pip Sizes */}
-      <section className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-semibold text-zinc-100">
-              Pip Size per Symbol
-            </h2>
-            <p className="mt-0.5 text-xs text-zinc-500">
-              Fixed broker pip definition per instrument (XAUUSD = 0.1). Never changes automatically with account size.
-            </p>
-          </div>
+      <CollapsibleSection
+        title="Pip Size per Symbol"
+        subtitle="Fixed broker pip definition per instrument (XAUUSD = 0.1). Never changes automatically with account size."
+        storageKey="tradelog:settings:pips"
+        defaultOpen
+        summary={
+          <span className="rounded-full bg-zinc-800 px-2 py-0.5 font-mono text-[11px] text-zinc-300">
+            {pipRows.length} symbol{pipRows.length === 1 ? "" : "s"}
+          </span>
+        }
+        headerActions={
           <button
             type="button"
             onClick={addPipRow}
@@ -509,7 +564,8 @@ export function SettingsForm({
             <Plus className="h-3.5 w-3.5" />
             Add Symbol
           </button>
-        </div>
+        }
+      >
 
         <div className="space-y-2.5">
           {pipRows.map((row, idx) => (
@@ -542,22 +598,22 @@ export function SettingsForm({
             </div>
           ))}
         </div>
-      </section>
+      </CollapsibleSection>
 
       {/* Custom Mistake Tags */}
-      <section className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Tag className="h-4 w-4 text-rose-400" />
-            <div>
-              <h2 className="text-sm font-semibold text-zinc-100">
-                Custom Mistake Tags
-              </h2>
-              <p className="text-xs text-zinc-500">
-                Used as quick-tag chips on Add/Edit Trade and linked to Weaknesses
-              </p>
-            </div>
-          </div>
+      <CollapsibleSection
+        title="Custom Mistake Tags"
+        subtitle="Used as quick-tag chips on Add/Edit Trade and linked to Weaknesses"
+        icon={<Tag className="h-4 w-4 text-rose-400" />}
+        storageKey="tradelog:settings:mistakes"
+        defaultOpen
+        contentClassName="border-t border-zinc-800/70 p-5 space-y-4"
+        summary={
+          <span className="rounded-full bg-zinc-800 px-2 py-0.5 font-mono text-[11px] text-zinc-300">
+            {mistakeTags.length} tags
+          </span>
+        }
+        headerActions={
           <button
             type="button"
             onClick={() => setMistakeTags(DEFAULT_MISTAKE_TAGS)}
@@ -566,7 +622,8 @@ export function SettingsForm({
             <RotateCcw className="h-3.5 w-3.5" />
             Reset Defaults
           </button>
-        </div>
+        }
+      >
 
         <div className="flex flex-wrap gap-1.5">
           {mistakeTags.map((tag) => (
@@ -610,9 +667,12 @@ export function SettingsForm({
             Add Tag
           </button>
         </div>
-      </section>
+      </CollapsibleSection>
 
-      <div className="flex items-center justify-end gap-4">
+      <div className="sticky bottom-14 z-20 flex items-center justify-between gap-4 rounded-xl border border-zinc-800 bg-zinc-950/95 px-4 py-3 shadow-xl backdrop-blur lg:bottom-3">
+        <span className="text-xs text-zinc-400">
+          Timezone, risk limits, pip sizes &amp; tags
+        </span>
         <button
           type="submit"
           disabled={saving || !tzValid}

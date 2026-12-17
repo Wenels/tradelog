@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Brain,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Loader2,
   Plus,
   RefreshCw,
@@ -32,6 +34,17 @@ import {
 import { PsychologyAnalyticsSection } from "./psychology-analytics-section";
 import { WeaknessesManager } from "./weaknesses-manager";
 import { RulesManager } from "./rules-manager";
+import { DateRangePills } from "@/components/ui/date-range-pills";
+import { setPersistedBooleans } from "@/lib/ui/use-persisted-state";
+
+const PSYCHOLOGY_SECTION_KEYS = [
+  "tradelog:psych:clean-vs-mistake",
+  "tradelog:psych:emotions-before",
+  "tradelog:psych:mistake-costs",
+  "tradelog:psych:after-losses",
+  "tradelog:psych:mental-table",
+  "tradelog:psych:mental-trend",
+] as const;
 
 type PsychologyTab = "analytics" | "weaknesses" | "rules";
 
@@ -305,61 +318,16 @@ export function PsychologyClient({
         <div className="flex flex-wrap items-end gap-3 rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-4">
           {activeTab === "analytics" && (
             <>
-              <div>
-                <label
-                  htmlFor="psych-date-range"
-                  className="block text-[11px] font-medium uppercase tracking-wider text-zinc-500"
-                >
-                  Date Range
-                </label>
-                <select
-                  id="psych-date-range"
-                  value={preset}
-                  onChange={(e) => setPreset(e.target.value as DateRangePreset)}
-                  className="mt-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-medium text-zinc-200 focus:border-emerald-500/60 focus:outline-none"
-                >
-                  <option value="this_week">This Week</option>
-                  <option value="this_month">This Month</option>
-                  <option value="last_30_days">Last 30 Days</option>
-                  <option value="all_time">All Time</option>
-                  <option value="custom">Custom</option>
-                </select>
-              </div>
-
-              {preset === "custom" && (
-                <>
-                  <div>
-                    <label
-                      htmlFor="psych-start-date"
-                      className="block text-[11px] font-medium uppercase tracking-wider text-zinc-500"
-                    >
-                      From ({timezone})
-                    </label>
-                    <input
-                      id="psych-start-date"
-                      type="date"
-                      value={customStart}
-                      onChange={(e) => setCustomStart(e.target.value)}
-                      className="mt-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-200 focus:border-emerald-500/60 focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="psych-end-date"
-                      className="block text-[11px] font-medium uppercase tracking-wider text-zinc-500"
-                    >
-                      To ({timezone})
-                    </label>
-                    <input
-                      id="psych-end-date"
-                      type="date"
-                      value={customEnd}
-                      onChange={(e) => setCustomEnd(e.target.value)}
-                      className="mt-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-200 focus:border-emerald-500/60 focus:outline-none"
-                    />
-                  </div>
-                </>
-              )}
+              <DateRangePills
+                idPrefix="psych"
+                preset={preset}
+                onPresetChange={setPreset}
+                customStart={customStart}
+                customEnd={customEnd}
+                onCustomStartChange={setCustomStart}
+                onCustomEndChange={setCustomEnd}
+                timezone={timezone}
+              />
 
               <div>
                 <label
@@ -395,19 +363,52 @@ export function PsychologyClient({
             Include sample data
           </label>
 
-          <button
-            type="button"
-            disabled={loading}
-            onClick={() => void fetchFilteredTrades()}
-            className="ml-auto inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-medium text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200 disabled:opacity-50"
-          >
-            {loading ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
-            ) : (
-              <RefreshCw className="h-3.5 w-3.5" />
+          <div className="ml-auto flex flex-wrap items-center gap-1.5">
+            {activeTab === "analytics" && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const updates: Record<string, boolean> = {};
+                    for (const k of PSYCHOLOGY_SECTION_KEYS) updates[k] = true;
+                    setPersistedBooleans(updates);
+                  }}
+                  title="Expand all sections"
+                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-2 text-xs text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200"
+                >
+                  <ChevronsUpDown className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Expand</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const updates: Record<string, boolean> = {};
+                    for (const k of PSYCHOLOGY_SECTION_KEYS) updates[k] = false;
+                    setPersistedBooleans(updates);
+                  }}
+                  title="Collapse all sections"
+                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-2 text-xs text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200"
+                >
+                  <ChevronsDownUp className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Collapse</span>
+                </button>
+              </>
             )}
-            {loading ? "Updating…" : "Refresh"}
-          </button>
+
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => void fetchFilteredTrades()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-medium text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200 disabled:opacity-50"
+            >
+              {loading ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
+              ) : (
+                <RefreshCw className="h-3.5 w-3.5" />
+              )}
+              {loading ? "Updating…" : "Refresh"}
+            </button>
+          </div>
         </div>
       )}
 

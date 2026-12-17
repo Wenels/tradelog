@@ -5,6 +5,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Database,
   Loader2,
   Plus,
@@ -42,6 +44,17 @@ import {
   GuardrailBanners,
   PreTradeReminderPanel,
 } from "./guardrails-and-reminders";
+import { CollapsibleSection } from "@/components/ui/collapsible-section";
+import { DateRangePills } from "@/components/ui/date-range-pills";
+import { setPersistedBooleans } from "@/lib/ui/use-persisted-state";
+
+const DASHBOARD_SECTION_KEYS = [
+  "tradelog:dash:reminders",
+  "tradelog:dash:stats",
+  "tradelog:dash:equity",
+  "tradelog:dash:calendar",
+  "tradelog:dash:breakdowns",
+] as const;
 
 type DashboardClientProps = {
   userId: string;
@@ -466,61 +479,16 @@ export function DashboardClient({
 
       {/* Filters Bar */}
       <div className="flex flex-wrap items-end gap-3 rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-4">
-        <div>
-          <label
-            htmlFor="dash-date-range"
-            className="block text-[11px] font-medium uppercase tracking-wider text-zinc-500"
-          >
-            Date Range
-          </label>
-          <select
-            id="dash-date-range"
-            value={preset}
-            onChange={(e) => setPreset(e.target.value as DateRangePreset)}
-            className="mt-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-medium text-zinc-200 focus:border-emerald-500/60 focus:outline-none"
-          >
-            <option value="this_week">This Week</option>
-            <option value="this_month">This Month</option>
-            <option value="last_30_days">Last 30 Days</option>
-            <option value="all_time">All Time</option>
-            <option value="custom">Custom</option>
-          </select>
-        </div>
-
-        {preset === "custom" && (
-          <>
-            <div>
-              <label
-                htmlFor="dash-start-date"
-                className="block text-[11px] font-medium uppercase tracking-wider text-zinc-500"
-              >
-                From ({timezone})
-              </label>
-              <input
-                id="dash-start-date"
-                type="date"
-                value={customStart}
-                onChange={(e) => setCustomStart(e.target.value)}
-                className="mt-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-200 focus:border-emerald-500/60 focus:outline-none"
-              />
-            </div>
-            <div>
-              <label
-                htmlFor="dash-end-date"
-                className="block text-[11px] font-medium uppercase tracking-wider text-zinc-500"
-              >
-                To ({timezone})
-              </label>
-              <input
-                id="dash-end-date"
-                type="date"
-                value={customEnd}
-                onChange={(e) => setCustomEnd(e.target.value)}
-                className="mt-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-200 focus:border-emerald-500/60 focus:outline-none"
-              />
-            </div>
-          </>
-        )}
+        <DateRangePills
+          idPrefix="dash"
+          preset={preset}
+          onPresetChange={setPreset}
+          customStart={customStart}
+          customEnd={customEnd}
+          onCustomStartChange={setCustomStart}
+          onCustomEndChange={setCustomEnd}
+          timezone={timezone}
+        />
 
         <div>
           <label
@@ -554,20 +522,48 @@ export function DashboardClient({
           Include sample data
         </label>
 
-        <button
-          type="button"
-          disabled={loading}
-          onClick={() => void fetchFilteredTrades()}
-          aria-label="Refresh dashboard"
-          className="ml-auto inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-medium text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200 disabled:opacity-50"
-        >
-          {loading ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
-          ) : (
-            <RefreshCw className="h-3.5 w-3.5" />
-          )}
-          {loading ? "Updating…" : "Refresh"}
-        </button>
+        <div className="ml-auto flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              const updates: Record<string, boolean> = {};
+              for (const k of DASHBOARD_SECTION_KEYS) updates[k] = true;
+              setPersistedBooleans(updates);
+            }}
+            title="Expand all dashboard sections"
+            className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-2 text-xs text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200"
+          >
+            <ChevronsUpDown className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Expand</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const updates: Record<string, boolean> = {};
+              for (const k of DASHBOARD_SECTION_KEYS) updates[k] = false;
+              setPersistedBooleans(updates);
+            }}
+            title="Collapse all dashboard sections"
+            className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-2 text-xs text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200"
+          >
+            <ChevronsDownUp className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Collapse</span>
+          </button>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void fetchFilteredTrades()}
+            aria-label="Refresh dashboard"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-medium text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200 disabled:opacity-50"
+          >
+            {loading ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
+            ) : (
+              <RefreshCw className="h-3.5 w-3.5" />
+            )}
+            {loading ? "Updating…" : "Refresh"}
+          </button>
+        </div>
       </div>
 
       {/* Error banner */}
@@ -668,24 +664,94 @@ export function DashboardClient({
         </div>
       ) : (
         <>
-          <StatsCards
-            stats={stats}
-            currency={activeAccount.currency}
-            breakevenThresholdUsd={breakevenThresholdUsd}
-          />
+          <CollapsibleSection
+            title="Key Performance Metrics"
+            subtitle="Net P&L, win rate, profit factor, average R, drawdown, and streaks"
+            storageKey="tradelog:dash:stats"
+            defaultOpen
+            summary={
+              <>
+                <span
+                  className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold ${
+                    stats.netPnlUsd > 0
+                      ? "bg-emerald-500/15 text-emerald-300"
+                      : stats.netPnlUsd < 0
+                      ? "bg-rose-500/15 text-rose-300"
+                      : "bg-zinc-800 text-zinc-300"
+                  }`}
+                >
+                  {stats.netPnlUsd > 0 ? "+" : stats.netPnlUsd < 0 ? "-" : ""}$
+                  {Math.abs(stats.netPnlUsd).toFixed(2)}
+                </span>
+                {stats.winRatePercent != null && (
+                  <span className="rounded-full bg-zinc-800 px-2 py-0.5 font-mono text-[11px] text-zinc-300">
+                    {stats.winRatePercent.toFixed(1)}% WR
+                  </span>
+                )}
+                {stats.averageR != null && (
+                  <span className="rounded-full bg-zinc-800 px-2 py-0.5 font-mono text-[11px] text-zinc-300">
+                    {stats.averageR > 0 ? "+" : ""}
+                    {stats.averageR.toFixed(2)}R avg
+                  </span>
+                )}
+              </>
+            }
+          >
+            <StatsCards
+              stats={stats}
+              currency={activeAccount.currency}
+              breakevenThresholdUsd={breakevenThresholdUsd}
+            />
+          </CollapsibleSection>
 
-          <EquityCurveChart
-            data={equityCurve}
-            startingBalance={equityStartBalance}
-          />
+          <CollapsibleSection
+            title="Equity Curve & Drawdown"
+            subtitle="Closed-trade account balance progression and peak-to-trough drawdown"
+            storageKey="tradelog:dash:equity"
+            defaultOpen
+            summary={
+              <span className="rounded-full bg-zinc-800 px-2 py-0.5 font-mono text-[11px] text-zinc-300">
+                {stats.closedCount} pts · Max DD -{stats.maxDrawdownPercent.toFixed(1)}%
+              </span>
+            }
+          >
+            <EquityCurveChart
+              data={equityCurve}
+              startingBalance={equityStartBalance}
+            />
+          </CollapsibleSection>
 
-          <PnlCalendar
-            closedTrades={closedTrades}
-            timezone={timezone}
-            breakevenThresholdUsd={breakevenThresholdUsd}
-          />
+          <CollapsibleSection
+            title="Daily P&L Calendar"
+            subtitle={`Grouped by close date (${timezone}) · Click any day to inspect its trades`}
+            storageKey="tradelog:dash:calendar"
+            defaultOpen
+            summary={
+              <span className="rounded-full bg-zinc-800 px-2 py-0.5 font-mono text-[11px] text-zinc-300">
+                {closedTrades.length} closed trade{closedTrades.length === 1 ? "" : "s"}
+              </span>
+            }
+          >
+            <PnlCalendar
+              closedTrades={closedTrades}
+              timezone={timezone}
+              breakevenThresholdUsd={breakevenThresholdUsd}
+            />
+          </CollapsibleSection>
 
-          <BreakdownCharts breakdowns={breakdowns} />
+          <CollapsibleSection
+            title="Outcome & System Breakdowns"
+            subtitle="Trade count distributions and Net P&L by 15M entry type"
+            storageKey="tradelog:dash:breakdowns"
+            defaultOpen
+            summary={
+              <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-300">
+                {stats.wins}W / {stats.losses}L / {stats.breakevens}BE
+              </span>
+            }
+          >
+            <BreakdownCharts breakdowns={breakdowns} />
+          </CollapsibleSection>
         </>
       )}
     </div>

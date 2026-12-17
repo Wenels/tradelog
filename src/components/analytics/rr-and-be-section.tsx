@@ -18,6 +18,7 @@ import type {
   PlannedVsAchievedPoint,
   PlannedVsAchievedSummary,
 } from "@/lib/trading/calculations";
+import { CollapsibleSection } from "@/components/ui/collapsible-section";
 
 type ScatterTooltipProps = {
   active?: boolean;
@@ -71,20 +72,22 @@ export function RRAndBeSection({
   beCost: BreakevenCostSummary;
 }) {
   return (
-    <section className="grid gap-4 lg:grid-cols-2">
+    <div className="grid gap-4 lg:grid-cols-2">
       {/* Planned R:R vs Achieved R */}
-      <div className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5">
-        <div className="flex items-center gap-2">
-          <Target className="h-4 w-4 text-sky-400" />
-          <div>
-            <h3 className="text-sm font-semibold text-zinc-100">
-              Planned R:R vs Achieved R
-            </h3>
-            <p className="text-xs text-zinc-500">
-              Compares SL-to-TP planned multiple against realized R-multiple
-            </p>
-          </div>
-        </div>
+      <CollapsibleSection
+        title="Planned R:R vs Achieved R"
+        subtitle="Compares SL-to-TP planned multiple against realized R-multiple"
+        icon={<Target className="h-4 w-4 text-sky-400" />}
+        storageKey="tradelog:analytics:rr"
+        defaultOpen
+        summary={
+          rrSummary.capturePercent != null ? (
+            <span className="rounded-full bg-zinc-800 px-2 py-0.5 font-mono text-[11px] text-zinc-300">
+              {rrSummary.capturePercent.toFixed(0)}% capture
+            </span>
+          ) : undefined
+        }
+      >
 
         {rrSummary.count === 0 ? (
           <p className="py-10 text-center text-xs text-zinc-500">
@@ -181,21 +184,23 @@ export function RRAndBeSection({
             </div>
           </div>
         )}
-      </div>
+      </CollapsibleSection>
 
       {/* Breakeven Hit -> Reached TP Cost Tracker */}
-      <div className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5">
-        <div className="flex items-center gap-2">
-          <ShieldAlert className="h-4 w-4 text-amber-400" />
-          <div>
-            <h3 className="text-sm font-semibold text-zinc-100">
-              BE Hit → Price Later Reached TP Cost Tracker
-            </h3>
-            <p className="text-xs text-zinc-500">
-              Measures whether moving SL to breakeven at +100 pips cuts off winners
-            </p>
-          </div>
-        </div>
+      <CollapsibleSection
+        title="BE Hit → Price Later Reached TP Cost Tracker"
+        subtitle="Measures whether moving SL to breakeven at +100 pips cuts off winners"
+        icon={<ShieldAlert className="h-4 w-4 text-amber-400" />}
+        storageKey="tradelog:analytics:be-cost"
+        defaultOpen
+        summary={
+          beCost.totalBeHitCount > 0 ? (
+            <span className="rounded-full bg-zinc-800 px-2 py-0.5 font-mono text-[11px] text-zinc-300">
+              {beCost.reachedTpCount}/{beCost.totalBeHitCount} reached TP
+            </span>
+          ) : undefined
+        }
+      >
 
         {beCost.totalBeHitCount === 0 ? (
           <p className="py-10 text-center text-xs text-zinc-500">
@@ -290,7 +295,7 @@ export function RRAndBeSection({
             )}
           </div>
         )}
-      </div>
-    </section>
+      </CollapsibleSection>
+    </div>
   );
 }

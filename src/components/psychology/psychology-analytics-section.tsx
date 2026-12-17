@@ -21,6 +21,7 @@ import type {
   MentalStateTrendPoint,
 } from "@/lib/trading/calculations";
 import { GroupPerformanceTable } from "@/components/analytics/group-performance-section";
+import { CollapsibleSection } from "@/components/ui/collapsible-section";
 
 type MistakeTooltipProps = {
   active?: boolean;
@@ -123,6 +124,7 @@ export function PsychologyAnalyticsSection({
         subtitle="Shows the exact R-multiple and dollar cost of breaking rules or making execution errors"
         rows={[mistakeCosts.cleanMetrics, mistakeCosts.mistakeMetrics]}
         showAvgRChart
+        storageKey="tradelog:psych:clean-vs-mistake"
       />
 
       {/* Emotions Before Entry & Mistake Costs */}
@@ -132,20 +134,21 @@ export function PsychologyAnalyticsSection({
           subtitle="Win rate and Average R grouped by your pre-trade emotional tags"
           rows={emotionsBefore}
           showAvgRChart
+          storageKey="tradelog:psych:emotions-before"
         />
 
-        <div className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5">
-          <div className="mb-4 flex items-center gap-2">
-            <AlertTriangle className="h-4 w-4 text-rose-400" />
-            <div>
-              <h3 className="text-sm font-semibold text-zinc-100">
-                Total R Cost by Mistake Tag
-              </h3>
-              <p className="text-xs text-zinc-500">
-                Ranked by most R lost — focus your next rule on the top offender
-              </p>
-            </div>
-          </div>
+        <CollapsibleSection
+          title="Total R Cost by Mistake Tag"
+          subtitle="Ranked by most R lost — focus your next rule on the top offender"
+          icon={<AlertTriangle className="h-4 w-4 text-rose-400" />}
+          storageKey="tradelog:psych:mistake-costs"
+          defaultOpen
+          summary={
+            <span className="rounded-full bg-zinc-800 px-2 py-0.5 font-mono text-[11px] text-zinc-300">
+              {mistakeCosts.byMistake.length} mistake tag{mistakeCosts.byMistake.length === 1 ? "" : "s"}
+            </span>
+          }
+        >
 
           {mistakeCosts.byMistake.length === 0 ? (
             <p className="py-10 text-center text-xs text-zinc-500">
@@ -254,22 +257,17 @@ export function PsychologyAnalyticsSection({
               </div>
             </div>
           )}
-        </div>
+        </CollapsibleSection>
       </div>
 
       {/* Performance After Consecutive Losses */}
-      <section className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5">
-        <div className="mb-4 flex items-center gap-2">
-          <Flame className="h-4 w-4 text-amber-400" />
-          <div>
-            <h3 className="text-sm font-semibold text-zinc-100">
-              Performance After Consecutive Losses (Tilt / Revenge Check)
-            </h3>
-            <p className="text-xs text-zinc-500">
-              Compares trades taken right after wins/BE vs 1 loss vs 2+ losses in a row
-            </p>
-          </div>
-        </div>
+      <CollapsibleSection
+        title="Performance After Consecutive Losses (Tilt / Revenge Check)"
+        subtitle="Compares trades taken right after wins/BE vs 1 loss vs 2+ losses in a row"
+        icon={<Flame className="h-4 w-4 text-amber-400" />}
+        storageKey="tradelog:psych:after-losses"
+        defaultOpen
+      >
 
         <div className="overflow-x-auto">
           <table className="w-full text-xs">
@@ -350,35 +348,32 @@ export function PsychologyAnalyticsSection({
             </tbody>
           </table>
         </div>
-      </section>
+      </CollapsibleSection>
 
       {/* Mental State Before (1-5) & Trend Over Time */}
-      <section className="grid gap-4 lg:grid-cols-2">
+      <div className="grid gap-4 lg:grid-cols-2">
         <GroupPerformanceTable
           title="Performance by Mental State Before Entry (1–5)"
           subtitle="1 = Calm & Focused · 5 = Anxious / Impatient"
           rows={mentalState.byLevel}
+          storageKey="tradelog:psych:mental-table"
         />
 
-        <div className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5">
-          <div className="mb-4 flex items-center gap-2">
-            <Brain className="h-4 w-4 text-sky-400" />
-            <div>
-              <h3 className="text-sm font-semibold text-zinc-100">
-                Mental State Trend Over Time
-              </h3>
-              <p className="text-xs text-zinc-500">
-                Avg: {mentalState.avgMentalState ?? "-"} · Calm (1–2) WR:{" "}
-                {mentalState.calmWinRatePercent != null
-                  ? `${mentalState.calmWinRatePercent.toFixed(1)}%`
-                  : "-"}{" "}
-                · Stressed (4–5) WR:{" "}
-                {mentalState.stressedWinRatePercent != null
-                  ? `${mentalState.stressedWinRatePercent.toFixed(1)}%`
-                  : "-"}
-              </p>
-            </div>
-          </div>
+        <CollapsibleSection
+          title="Mental State Trend Over Time"
+          subtitle={`Avg: ${mentalState.avgMentalState ?? "-"} · Calm (1–2) WR: ${
+            mentalState.calmWinRatePercent != null
+              ? `${mentalState.calmWinRatePercent.toFixed(1)}%`
+              : "-"
+          } · Stressed (4–5) WR: ${
+            mentalState.stressedWinRatePercent != null
+              ? `${mentalState.stressedWinRatePercent.toFixed(1)}%`
+              : "-"
+          }`}
+          icon={<Brain className="h-4 w-4 text-sky-400" />}
+          storageKey="tradelog:psych:mental-trend"
+          defaultOpen
+        >
 
           {mentalState.trend.length === 0 ? (
             <p className="py-10 text-center text-xs text-zinc-500">
@@ -425,8 +420,8 @@ export function PsychologyAnalyticsSection({
               </ResponsiveContainer>
             </div>
           )}
-        </div>
-      </section>
+        </CollapsibleSection>
+      </div>
     </div>
   );
 }

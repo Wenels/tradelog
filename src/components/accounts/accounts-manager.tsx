@@ -14,6 +14,7 @@ import {
 import type { AccountRow, AccountType } from "@/types/database";
 import { createClient } from "@/lib/supabase/client";
 import { setActiveAccountCookie } from "@/app/(app)/actions";
+import { CollapsibleSection } from "@/components/ui/collapsible-section";
 
 type AccountsManagerProps = {
   initialAccounts: AccountRow[];
@@ -200,14 +201,15 @@ export function AccountsManager({
         </div>
       )}
 
-      <form
-        onSubmit={handleCreate}
-        className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5"
+      <CollapsibleSection
+        title="Add Demo or Live Account"
+        subtitle="Create a separate Exness Demo or Live account"
+        icon={<Plus className="h-4 w-4 text-emerald-400" />}
+        storageKey={accounts.length > 0 ? "tradelog:accounts:create" : undefined}
+        defaultOpen={accounts.length === 0}
       >
-        <h2 className="text-sm font-semibold text-zinc-100">
-          Add Demo or Live Account
-        </h2>
-        <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        <form onSubmit={handleCreate}>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
           <div className="lg:col-span-2">
             <label
               htmlFor="account-name"
@@ -305,7 +307,8 @@ export function AccountsManager({
             Create Account
           </button>
         </div>
-      </form>
+        </form>
+      </CollapsibleSection>
 
       {accounts.length === 0 ? (
         <div className="rounded-xl border border-dashed border-zinc-800 bg-zinc-900/30 p-8 text-center">

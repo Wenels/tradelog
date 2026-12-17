@@ -12,6 +12,7 @@ import {
   YAxis,
 } from "recharts";
 import type { GroupPerformanceMetrics } from "@/lib/trading/calculations";
+import { CollapsibleSection } from "@/components/ui/collapsible-section";
 
 type GroupBarTooltipProps = {
   active?: boolean;
@@ -75,11 +76,15 @@ export function GroupPerformanceTable({
   subtitle,
   rows,
   showAvgRChart = false,
+  storageKey,
+  defaultOpen = true,
 }: {
   title: string;
   subtitle?: string;
   rows: GroupPerformanceMetrics[];
   showAvgRChart?: boolean;
+  storageKey?: string;
+  defaultOpen?: boolean;
 }) {
   const chartData = rows
     .filter((r) => r.count > 0 && r.averageR != null)
@@ -88,13 +93,29 @@ export function GroupPerformanceTable({
       chartValue: r.averageR ?? 0,
     }));
 
-  return (
-    <div className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5">
-      <div className="mb-4">
-        <h3 className="text-sm font-semibold text-zinc-100">{title}</h3>
-        {subtitle && <p className="mt-0.5 text-xs text-zinc-500">{subtitle}</p>}
-      </div>
+  const bestRow = rows
+    .filter((r) => r.count > 0)
+    .reduce<GroupPerformanceMetrics | null>(
+      (best, cur) =>
+        !best || cur.netPnlUsd > best.netPnlUsd ? cur : best,
+      null
+    );
 
+  return (
+    <CollapsibleSection
+      title={title}
+      subtitle={subtitle}
+      storageKey={storageKey}
+      defaultOpen={defaultOpen}
+      summary={
+        bestRow ? (
+          <span className="rounded-full bg-zinc-800 px-2 py-0.5 font-mono text-[11px] text-zinc-300">
+            Top: {bestRow.label} ({bestRow.netPnlUsd >= 0 ? "+" : "-"}$
+            {Math.abs(bestRow.netPnlUsd).toFixed(0)})
+          </span>
+        ) : undefined
+      }
+    >
       {rows.length === 0 ? (
         <p className="py-6 text-center text-xs text-zinc-500">
           No closed trades in this breakdown.
@@ -239,6 +260,6 @@ export function GroupPerformanceTable({
           </div>
         </div>
       )}
-    </div>
+    </CollapsibleSection>
   );
 }
