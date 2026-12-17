@@ -1,3 +1,12 @@
+import type {
+  AccountRow,
+  ChecklistItems,
+  Direction,
+  PipSizeMap,
+  TradeInsert,
+  TradeRow,
+} from "@/types/database";
+
 export type TradeMetricInput = {
   id?: string;
   open_time?: string;
@@ -3358,4 +3367,714 @@ export function buildWeeklyReviewSummary(
     worstDay,
     trades: weekTrades,
   };
+}
+
+// ============================================================================
+// Phase 8: Exness CSV Import, Duplicate Hash & Full CSV Backup Export
+// ============================================================================
+
+export type CsvColumnMapping = {
+  symbol: string;
+  direction: string;
+  lot_size: string;
+  open_time: string;
+  close_time: string;
+  entry_price: string;
+  exit_price: string;
+  stop_loss: string;
+  take_profit: string;
+  profit: string;
+  commission: string;
+  swap: string;
+  ticket: string;
+  notes: string;
+};
+
+export type ParsedCsvTable = {
+  headers: string[];
+  rows: string[][];
+  delimiter: string;
+};
+
+export type CsvImportCandidate = {
+  rowNumber: number;
+  status: "ready" | "skipped";
+  skipReason?: string;
+  rawSummary: string;
+  importHash?: string;
+  trade?: TradeInsert;
+};
+
+const CSV_HEADER_ALIASES: Record<keyof CsvColumnMapping, string[]> = {
+  symbol: ["symbol", "instrument", "pair", "item", "asset", "market"],
+  direction: ["type", "direction", "side", "cmd", "action", "order type"],
+  lot_size: [
+    "volume",
+    "lots",
+    "lot",
+    "lot size",
+    "lot_size",
+    "size",
+    "qty",
+    "quantity",
+  ],
+  open_time: [
+    "open time",
+    "opening time",
+    "open_time",
+    "time open",
+    "entry time",
+    "open date",
+    "time",
+  ],
+  close_time: [
+    "close time",
+    "closing time",
+    "close_time",
+    "time close",
+    "exit time",
+    "close date",
+  ],
+  entry_price: [
+    "open price",
+    "opening price",
+    "entry price",
+    "entry_price",
+    "price open",
+    "price",
+  ],
+  exit_price: [
+    "close price",
+    "closing price",
+    "exit price",
+    "exit_price",
+    "price close",
+  ],
+  stop_loss: ["s/l", "sl", "stop loss", "stop_loss", "sl price"],
+  take_profit: ["t/p", "tp", "take profit", "take_profit", "tp price"],
+  profit: [
+    "profit",
+    "pnl",
+    "pnl_usd",
+    "net profit",
+    "profit usd",
+    "p/l",
+    "profit/loss",
+    "realized pnl",
+  ],
+  commission: ["commission", "commissions", "comm", "fee", "fees"],
+  swap: ["swap", "swaps", "rollover"],
+  ticket: [
+    "ticket",
+    "deal",
+    "deal id",
+    "order",
+    "order id",
+    "position",
+    "position id",
+    "id",
+  ],
+  notes: ["comment", "comments", "notes", "note"],
+};
+
+function detectCsvDelimiter(headerLine: string): string {
+  const candidates = [",", ";", "\t"] as const;
+  let best = ",";
+  let bestCount = -1;
+  for (const delim of candidates) {
+    let count = 0;
+    let inQuotes = false;
+    for (let i = 0; i < headerLine.length; i++) {
+      const ch = headerLine[i];
+      if (ch === '"') inQuotes = !inQuotes;
+      else if (!inQuotes && ch === delim) count += 1;
+    }
+    if (count > bestCount) {
+      bestCount = count;
+      best = delim;
+    }
+  }
+  return best;
+}
+
+/**
+ * Parses CSV/TSV text respecting RFC-4180 quotes, UTF-8 BOM, CRLF/LF, and comma/semicolon/tab delimiters.
+ */
+export function parseCsvText(rawText: string): ParsedCsvTable {
+  const clean = rawText.replace(/^\uFEFF/, "");
+  const firstBreak = clean.search(/\r?\n/);
+  const firstLine = firstBreak === -1 ? clean : clean.slice(0, firstBreak);
+  const delimiter = detectCsvDelimiter(firstLine);
+
+  const records: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let inQuotes = false;
+
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (clean[i + 1] === '"') {
+          field += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      row.push(field.trim());
+      field = "";
+    } else if (ch === "\r" || ch === "\n") {
+      if (ch === "\r" && clean[i + 1] === "\n") {
+        i += 1;
+      }
+      row.push(field.trim());
+      if (row.some((c) => c.length > 0)) {
+        records.push(row);
+      }
+      row = [];
+      field = "";
+    } else {
+      field += ch;
+    }
+  }
+
+  if (field.length > 0 || row.length > 0) {
+    row.push(field.trim());
+    if (row.some((c) => c.length > 0)) {
+      records.push(row);
+    }
+  }
+
+  if (records.length === 0) {
+    return { headers: [], rows: [], delimiter };
+  }
+
+  const headers = records[0].map((h) => h.trim());
+  const rows = records.slice(1).map((r) => {
+    const padded = [...r];
+    while (padded.length < headers.length) padded.push("");
+    return padded;
+  });
+
+  return { headers, rows, delimiter };
+}
+
+function normalizeCsvHeader(h: string): string {
+  return h
+    .trim()
+    .toLowerCase()
+    .replace(/[_-]+/g, " ")
+    .replace(/\s+/g, " ");
+}
+
+/**
+ * Best-effort auto-detection of Exness / MT4 / MT5 CSV column headers.
+ */
+export function autoDetectExnessMapping(
+  headers: readonly string[]
+): CsvColumnMapping {
+  const mapping: CsvColumnMapping = {
+    symbol: "",
+    direction: "",
+    lot_size: "",
+    open_time: "",
+    close_time: "",
+    entry_price: "",
+    exit_price: "",
+    stop_loss: "",
+    take_profit: "",
+    profit: "",
+    commission: "",
+    swap: "",
+    ticket: "",
+    notes: "",
+  };
+
+  const normalizedHeaders = headers.map((raw) => ({
+    raw,
+    norm: normalizeCsvHeader(raw),
+  }));
+
+  (Object.keys(CSV_HEADER_ALIASES) as Array<keyof CsvColumnMapping>).forEach(
+    (fieldKey) => {
+      const aliases = CSV_HEADER_ALIASES[fieldKey];
+      for (const alias of aliases) {
+        const match = normalizedHeaders.find((h) => h.norm === alias);
+        if (match) {
+          mapping[fieldKey] = match.raw;
+          return;
+        }
+      }
+      for (const alias of aliases) {
+        if (alias.length < 3) continue;
+        const match = normalizedHeaders.find((h) => h.norm.includes(alias));
+        if (match) {
+          mapping[fieldKey] = match.raw;
+          return;
+        }
+      }
+    }
+  );
+
+  return mapping;
+}
+
+/**
+ * Normalizes an Exness symbol string and optionally strips broker suffixes like 'm' or 'c' (e.g. XAUUSDm -> XAUUSD).
+ */
+export function normalizeImportedSymbol(
+  rawSymbol: string,
+  stripExnessSuffix: boolean
+): string {
+  const trimmed = rawSymbol.trim();
+  if (!trimmed) return "";
+  let upper = normalizeSymbol(trimmed);
+  if (stripExnessSuffix && upper.length > 6 && /^[A-Z0-9]+[MC]$/.test(upper)) {
+    const candidate = upper.slice(0, -1);
+    if (/^[A-Z]{6}$/.test(candidate)) {
+      upper = candidate;
+    }
+  }
+  return upper;
+}
+
+export function normalizeImportedDirection(raw: string): Direction | null {
+  const v = raw.trim().toLowerCase();
+  if (!v) return null;
+  if (v === "buy" || v === "long" || v === "0" || v.startsWith("buy ")) {
+    return "buy";
+  }
+  if (v === "sell" || v === "short" || v === "1" || v.startsWith("sell ")) {
+    return "sell";
+  }
+  return null;
+}
+
+function parseLocaleCsvNumber(raw: string): number | null {
+  const cleaned = raw.trim().replace(/\s+/g, "").replace(/\$/g, "");
+  if (!cleaned) return null;
+  let normalized = cleaned;
+  const hasComma = normalized.includes(",");
+  const hasDot = normalized.includes(".");
+  if (hasComma && hasDot) {
+    if (normalized.lastIndexOf(",") > normalized.lastIndexOf(".")) {
+      normalized = normalized.replace(/\./g, "").replace(",", ".");
+    } else {
+      normalized = normalized.replace(/,/g, "");
+    }
+  } else if (hasComma) {
+    normalized = normalized.replace(",", ".");
+  }
+  const num = Number(normalized);
+  return Number.isFinite(num) ? num : null;
+}
+
+function wallClockInTimezoneToUtcIso(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  second: number,
+  timezone: string
+): string | null {
+  const tz = resolveTimezone(timezone);
+  const guessMs = Date.UTC(year, month - 1, day, hour, minute, second);
+  if (Number.isNaN(guessMs)) return null;
+
+  const fmt = new Intl.DateTimeFormat("en-CA", {
+    timeZone: tz,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  });
+
+  const getOffsetMs = (ms: number) => {
+    const parts = fmt.formatToParts(new Date(ms));
+    const y = Number(parts.find((p) => p.type === "year")?.value ?? 0);
+    const m = Number(parts.find((p) => p.type === "month")?.value ?? 0);
+    const d = Number(parts.find((p) => p.type === "day")?.value ?? 0);
+    const h = Number(parts.find((p) => p.type === "hour")?.value ?? 0);
+    const min = Number(parts.find((p) => p.type === "minute")?.value ?? 0);
+    const sec = Number(parts.find((p) => p.type === "second")?.value ?? 0);
+    return Date.UTC(y, m - 1, d, h, min, sec) - ms;
+  };
+
+  const firstPass = guessMs - getOffsetMs(guessMs);
+  const secondPass = guessMs - getOffsetMs(firstPass);
+  return new Date(secondPass).toISOString();
+}
+
+/**
+ * Parses Exness/MT4/MT5/ISO timestamps into UTC ISO strings.
+ */
+export function parseCsvTimestamp(
+  raw: string,
+  csvTimezone: string = "UTC"
+): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  if (/(Z|[+-]\d{2}:?\d{2})$/i.test(trimmed)) {
+    const dt = new Date(trimmed);
+    return Number.isNaN(dt.getTime()) ? null : dt.toISOString();
+  }
+
+  let match =
+    /^(\d{4})[./-](\d{1,2})[./-](\d{1,2})(?:[T\s](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?/.exec(
+      trimmed
+    );
+  if (match) {
+    return wallClockInTimezoneToUtcIso(
+      Number(match[1]),
+      Number(match[2]),
+      Number(match[3]),
+      Number(match[4] ?? 0),
+      Number(match[5] ?? 0),
+      Number(match[6] ?? 0),
+      csvTimezone
+    );
+  }
+
+  match =
+    /^(\d{1,2})[./-](\d{1,2})[./-](\d{4})(?:\s+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?/.exec(
+      trimmed
+    );
+  if (match) {
+    return wallClockInTimezoneToUtcIso(
+      Number(match[3]),
+      Number(match[2]),
+      Number(match[1]),
+      Number(match[4] ?? 0),
+      Number(match[5] ?? 0),
+      Number(match[6] ?? 0),
+      csvTimezone
+    );
+  }
+
+  const fallback = new Date(trimmed);
+  return Number.isNaN(fallback.getTime()) ? null : fallback.toISOString();
+}
+
+export async function computeTradeImportHash(params: {
+  accountId: string;
+  ticket: string;
+  symbol: string;
+  direction: Direction;
+  lotSize: number;
+  openTimeIso: string;
+  closeTimeIso: string | null;
+  entryPrice: number;
+  pnlUsd: number | null;
+}): Promise<string> {
+  const canonical = [
+    params.accountId,
+    params.ticket.trim(),
+    params.symbol,
+    params.direction,
+    params.lotSize.toFixed(4),
+    params.openTimeIso,
+    params.closeTimeIso ?? "",
+    params.entryPrice.toFixed(6),
+    params.pnlUsd != null ? params.pnlUsd.toFixed(2) : "",
+  ].join("|");
+
+  const encoded = new TextEncoder().encode(canonical);
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", encoded);
+  const hex = Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  return `exness_v1:${hex}`;
+}
+
+export async function buildCsvImportCandidates(params: {
+  table: ParsedCsvTable;
+  mapping: CsvColumnMapping;
+  userId: string;
+  accountId: string;
+  pipSizeMap: PipSizeMap;
+  csvTimezone?: string;
+  stripExnessSuffix?: boolean;
+}): Promise<CsvImportCandidate[]> {
+  const {
+    table,
+    mapping,
+    userId,
+    accountId,
+    pipSizeMap,
+    csvTimezone = "UTC",
+    stripExnessSuffix = true,
+  } = params;
+
+  const colIndex = new Map<string, number>();
+  table.headers.forEach((h, i) => {
+    if (!colIndex.has(h)) colIndex.set(h, i);
+  });
+
+  const getVal = (row: string[], headerName: string): string => {
+    if (!headerName) return "";
+    const idx = colIndex.get(headerName);
+    return idx != null ? row[idx] ?? "" : "";
+  };
+
+  const candidates: CsvImportCandidate[] = [];
+
+  for (let idx = 0; idx < table.rows.length; idx++) {
+    const row = table.rows[idx];
+    const rowNumber = idx + 2;
+
+    const rawSymbol = getVal(row, mapping.symbol);
+    const rawDir = getVal(row, mapping.direction);
+    const rawLots = getVal(row, mapping.lot_size);
+    const rawOpen = getVal(row, mapping.open_time);
+    const rawClose = getVal(row, mapping.close_time);
+    const rawEntry = getVal(row, mapping.entry_price);
+    const rawExit = getVal(row, mapping.exit_price);
+    const rawSl = getVal(row, mapping.stop_loss);
+    const rawTp = getVal(row, mapping.take_profit);
+    const rawProfit = getVal(row, mapping.profit);
+    const rawComm = getVal(row, mapping.commission);
+    const rawSwap = getVal(row, mapping.swap);
+    const rawTicket = getVal(row, mapping.ticket);
+    const rawNotes = getVal(row, mapping.notes);
+
+    const summaryBase = `${rawSymbol || "?"} ${rawDir || "?"} ${rawLots || "?"}`;
+
+    const symbol = normalizeImportedSymbol(rawSymbol, stripExnessSuffix);
+    const direction = normalizeImportedDirection(rawDir);
+    if (!symbol || !direction) {
+      candidates.push({
+        rowNumber,
+        status: "skipped",
+        skipReason: `Non-trade or missing symbol/direction (${rawDir || rawSymbol || "empty"})`,
+        rawSummary: summaryBase,
+      });
+      continue;
+    }
+
+    const lotSize = parseLocaleCsvNumber(rawLots);
+    const entryPrice = parseLocaleCsvNumber(rawEntry);
+    const openTimeIso = parseCsvTimestamp(rawOpen, csvTimezone);
+    if (
+      lotSize == null ||
+      lotSize <= 0 ||
+      entryPrice == null ||
+      entryPrice <= 0 ||
+      !openTimeIso
+    ) {
+      candidates.push({
+        rowNumber,
+        status: "skipped",
+        skipReason: "Missing or invalid lot size, entry price, or open time",
+        rawSummary: summaryBase,
+      });
+      continue;
+    }
+
+    const closeTimeIso = rawClose ? parseCsvTimestamp(rawClose, csvTimezone) : null;
+    const exitPrice = rawExit ? parseLocaleCsvNumber(rawExit) : null;
+    const slParsed = rawSl ? parseLocaleCsvNumber(rawSl) : null;
+    const stopLoss = slParsed != null && slParsed > 0 ? slParsed : null;
+    const tpParsed = rawTp ? parseLocaleCsvNumber(rawTp) : null;
+    const takeProfit = tpParsed != null && tpParsed > 0 ? tpParsed : null;
+
+    const profitNum = rawProfit ? parseLocaleCsvNumber(rawProfit) : null;
+    const commNum = rawComm ? parseLocaleCsvNumber(rawComm) ?? 0 : 0;
+    const swapNum = rawSwap ? parseLocaleCsvNumber(rawSwap) ?? 0 : 0;
+    const pnlUsd =
+      profitNum != null ? roundTo(profitNum + commNum + swapNum, 2) : null;
+
+    const pipSize = getPipSize(symbol, pipSizeMap);
+    const slPips =
+      stopLoss != null ? calculatePips(entryPrice, stopLoss, pipSize) : null;
+    const tpPips =
+      takeProfit != null ? calculatePips(entryPrice, takeProfit, pipSize) : null;
+    const riskUsd =
+      slPips != null && slPips > 0
+        ? calculateRiskUsdFromLot({ lotSize, slPips, symbol, pipSize })
+        : null;
+    const rMultiple = calculateRMultiple(pnlUsd, riskUsd);
+
+    const importHash = await computeTradeImportHash({
+      accountId,
+      ticket: rawTicket,
+      symbol,
+      direction,
+      lotSize,
+      openTimeIso,
+      closeTimeIso,
+      entryPrice,
+      pnlUsd,
+    });
+
+    const trade: TradeInsert = {
+      user_id: userId,
+      account_id: accountId,
+      symbol,
+      direction,
+      lot_size: lotSize,
+      open_time: openTimeIso,
+      close_time: closeTimeIso,
+      entry_price: entryPrice,
+      exit_price: exitPrice != null && exitPrice > 0 ? exitPrice : null,
+      stop_loss: stopLoss,
+      take_profit: takeProfit,
+      pnl_usd: pnlUsd,
+      sl_pips: slPips,
+      tp_pips: tpPips,
+      risk_usd: riskUsd,
+      r_multiple: rMultiple,
+      session: null,
+      htf_bias: null,
+      entry_type: null,
+      notes: rawNotes.trim() || null,
+      import_hash: importHash,
+      is_sample: false,
+    };
+
+    candidates.push({
+      rowNumber,
+      status: "ready",
+      rawSummary: `${symbol} ${direction.toUpperCase()} ${lotSize.toFixed(2)} · ${
+        pnlUsd != null
+          ? `${pnlUsd >= 0 ? "+" : "-"}$${Math.abs(pnlUsd).toFixed(2)}`
+          : "Open"
+      }`,
+      importHash,
+      trade,
+    });
+  }
+
+  return candidates;
+}
+
+function escapeCsvCell(value: unknown): string {
+  if (value == null) return "";
+  const str = String(value);
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+/**
+ * Exports full trade records (with account name & type) to RFC-4180 CSV for offline backup.
+ */
+export function exportTradesToCsv(
+  trades: readonly TradeRow[],
+  accounts: readonly AccountRow[]
+): string {
+  const accountMap = new Map<string, AccountRow>();
+  for (const acc of accounts) {
+    accountMap.set(acc.id, acc);
+  }
+
+  const headers = [
+    "id",
+    "account_id",
+    "account_name",
+    "account_type",
+    "symbol",
+    "direction",
+    "lot_size",
+    "open_time",
+    "close_time",
+    "entry_price",
+    "exit_price",
+    "stop_loss",
+    "take_profit",
+    "pnl_usd",
+    "sl_pips",
+    "tp_pips",
+    "risk_usd",
+    "r_multiple",
+    "session",
+    "htf_bias",
+    "bias_flip_recent",
+    "entry_type",
+    "zone_correct",
+    "liquidity_target",
+    "be_hit",
+    "partial_taken",
+    "reached_tp_after_exit",
+    "checklist_passed",
+    "checklist_items",
+    "followed_plan",
+    "mental_state_before",
+    "emotion_tags_before",
+    "emotion_tags_after",
+    "what_i_felt_during",
+    "mistake_tags",
+    "mistake_explanation",
+    "lesson_learned",
+    "notes",
+    "is_sample",
+    "import_hash",
+    "created_at",
+  ];
+
+  const lines = [headers.join(",")];
+  for (const t of trades) {
+    const acc = accountMap.get(t.account_id);
+    const items: ChecklistItems = t.checklist_items ?? {};
+    const rowValues = [
+      t.id,
+      t.account_id,
+      acc?.name ?? "",
+      acc?.type ?? "",
+      t.symbol,
+      t.direction,
+      t.lot_size,
+      t.open_time,
+      t.close_time,
+      t.entry_price,
+      t.exit_price,
+      t.stop_loss,
+      t.take_profit,
+      t.pnl_usd,
+      t.sl_pips,
+      t.tp_pips,
+      t.risk_usd,
+      t.r_multiple,
+      t.session,
+      t.htf_bias,
+      t.bias_flip_recent,
+      t.entry_type,
+      t.zone_correct,
+      t.liquidity_target,
+      t.be_hit,
+      t.partial_taken,
+      t.reached_tp_after_exit,
+      t.checklist_passed,
+      JSON.stringify(items),
+      t.followed_plan,
+      t.mental_state_before,
+      (t.emotion_tags_before ?? []).join("; "),
+      (t.emotion_tags_after ?? []).join("; "),
+      t.what_i_felt_during,
+      (t.mistake_tags ?? []).join("; "),
+      t.mistake_explanation,
+      t.lesson_learned,
+      t.notes,
+      t.is_sample,
+      t.import_hash,
+      t.created_at,
+    ];
+    lines.push(rowValues.map(escapeCsvCell).join(","));
+  }
+
+  return lines.join("\r\n");
 }

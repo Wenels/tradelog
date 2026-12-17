@@ -8,6 +8,8 @@ import {
   analyzeMistakeCosts,
   analyzePlannedVsAchievedRR,
   analyzeStreaks,
+  autoDetectExnessMapping,
+  buildCsvImportCandidates,
   buildDailyPnlMap,
   buildDashboardBreakdowns,
   buildEdgeAnalytics,
@@ -28,6 +30,7 @@ import {
   classifyTradeOutcome,
   countMistakeOccurrences,
   evaluateAccountGuardrails,
+  exportTradesToCsv,
   filterDashboardTrades,
   formatDateKeyInTimezone,
   getContractSize,
@@ -38,6 +41,9 @@ import {
   getSupportedIanaTimezones,
   getWeekBoundsForDateKey,
   isValidIanaTimezone,
+  normalizeImportedSymbol,
+  parseCsvText,
+  parseCsvTimestamp,
   shiftDateKey,
   summarizeDashboardStats,
   summarizePortfolio,
@@ -49,6 +55,7 @@ import {
   type PsychologyTradeInput,
   type ReviewTradeInput,
 } from "./calculations.ts";
+import type { AccountRow, TradeRow } from "../../types/database.ts";
 
 describe("pip size and contract math", () => {
   it("resolves symbol pip sizes and contract sizes", () => {
@@ -1094,5 +1101,144 @@ describe("Phase 7: Guardrails, cooldown & weekly review summary", () => {
       netPnlUsd: -60,
       tradeCount: 2,
     });
+  });
+});
+
+describe("Phase 8: Exness CSV import and backup export", () => {
+  it("parses CSV/semicolon exports, detects Exness headers, and handles non-trade rows", async () => {
+    const csv = [
+      "Ticket;Open Time;Type;Volume;Symbol;Open Price;S/L;T/P;Close Time;Close Price;Commission;Swap;Profit;Comment",
+      "1048291;2026.12.01 10:00:00;buy;0.02;XAUUSDm;2650.00;2645.00;2670.00;2026.12.01 13:00:00;2670.00;-0.30;-0.20;40.50;London FVG",
+      "1048292;2026.12.01 14:00:00;sell;0.05;EURUSD;1.0850;0;0;2026.12.01 15:00:00;1.0860;0;0;-50.00;",
+      "1048293;2026.12.01 16:00:00;balance;0;;0;0;0;2026.12.01 16:00:00;0;0;0;500.00;Deposit",
+    ].join("\n");
+
+    const table = parseCsvText(csv);
+    assert.equal(table.delimiter, ";");
+    assert.equal(table.rows.length, 3);
+
+    const mapping = autoDetectExnessMapping(table.headers);
+    assert.equal(mapping.symbol, "Symbol");
+    assert.equal(mapping.direction, "Type");
+    assert.equal(mapping.lot_size, "Volume");
+    assert.equal(mapping.stop_loss, "S/L");
+    assert.equal(mapping.profit, "Profit");
+
+    const candidates = await buildCsvImportCandidates({
+      table,
+      mapping,
+      userId: "user-1",
+      accountId: "acc-1",
+      pipSizeMap: { XAUUSD: 0.1, EURUSD: 0.0001 },
+      csvTimezone: "UTC",
+      stripExnessSuffix: true,
+    });
+
+    assert.equal(candidates.length, 3);
+    assert.equal(candidates[0].status, "ready");
+    assert.equal(candidates[0].trade?.symbol, "XAUUSD");
+    assert.equal(candidates[0].trade?.direction, "buy");
+    assert.equal(candidates[0].trade?.pnl_usd, 40);
+    assert.equal(candidates[0].trade?.sl_pips, 50);
+    assert.equal(candidates[0].trade?.risk_usd, 10);
+    assert.equal(candidates[0].trade?.r_multiple, 4);
+    assert.equal(candidates[0].trade?.session, null);
+    assert.equal(candidates[0].trade?.htf_bias, null);
+    assert.equal(candidates[0].trade?.entry_type, null);
+    assert.ok(candidates[0].importHash?.startsWith("exness_v1:"));
+
+    assert.equal(candidates[1].status, "ready");
+    assert.equal(candidates[1].trade?.stop_loss, null);
+    assert.equal(candidates[1].trade?.risk_usd, null);
+
+    assert.equal(candidates[2].status, "skipped");
+
+    const reRun = await buildCsvImportCandidates({
+      table,
+      mapping,
+      userId: "user-1",
+      accountId: "acc-1",
+      pipSizeMap: { XAUUSD: 0.1, EURUSD: 0.0001 },
+      csvTimezone: "UTC",
+      stripExnessSuffix: true,
+    });
+    assert.equal(reRun[0].importHash, candidates[0].importHash);
+  });
+
+  it("normalizes symbols and converts local CSV timestamps accurately", () => {
+    assert.equal(normalizeImportedSymbol("XAUUSDm", true), "XAUUSD");
+    assert.equal(normalizeImportedSymbol("XAUUSDm", false), "XAUUSDM");
+    assert.equal(
+      parseCsvTimestamp("2026.12.01 03:00:00", "Africa/Nairobi"),
+      "2026-12-01T00:00:00.000Z"
+    );
+  });
+
+  it("exports all trades into RFC-4180 CSV backup", () => {
+    const accounts: AccountRow[] = [
+      {
+        id: "acc-1",
+        user_id: "user-1",
+        name: "Exness Demo",
+        type: "demo",
+        broker: "Exness",
+        starting_balance: 500,
+        currency: "USD",
+        is_archived: false,
+        created_at: "2026-12-01T00:00:00Z",
+      },
+    ];
+    const trades: TradeRow[] = [
+      {
+        id: "t-1",
+        user_id: "user-1",
+        account_id: "acc-1",
+        symbol: "XAUUSD",
+        direction: "sell",
+        lot_size: 0.02,
+        open_time: "2026-12-01T08:00:00Z",
+        close_time: "2026-12-01T10:00:00Z",
+        entry_price: 2650,
+        exit_price: 2630,
+        stop_loss: 2655,
+        take_profit: 2630,
+        pnl_usd: 40,
+        sl_pips: 50,
+        tp_pips: 200,
+        risk_usd: 10,
+        r_multiple: 4,
+        session: "London",
+        htf_bias: "bearish",
+        bias_flip_recent: false,
+        entry_type: "FVG",
+        zone_correct: true,
+        liquidity_target: true,
+        be_hit: false,
+        partial_taken: true,
+        reached_tp_after_exit: false,
+        checklist_passed: true,
+        checklist_items: { htf_bias_confirmed: true },
+        followed_plan: true,
+        mental_state_before: 2,
+        emotion_tags_before: ["calm"],
+        emotion_tags_after: ["relieved"],
+        what_i_felt_during: null,
+        mistake_tags: [],
+        mistake_explanation: null,
+        lesson_learned: "Wait for 15M mitigation, \"no\" rushing",
+        notes: "Clean setup",
+        is_sample: false,
+        import_hash: null,
+        created_at: "2026-12-01T08:00:00Z",
+        updated_at: "2026-12-01T10:00:00Z",
+      },
+    ];
+
+    const exported = exportTradesToCsv(trades, accounts);
+    const parsedBack = parseCsvText(exported);
+    assert.equal(parsedBack.rows.length, 1);
+    assert.equal(parsedBack.rows[0][2], "Exness Demo");
+    assert.equal(parsedBack.rows[0][4], "XAUUSD");
+    assert.ok(exported.includes('""no"" rushing'));
   });
 });
