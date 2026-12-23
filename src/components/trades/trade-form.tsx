@@ -409,15 +409,27 @@ export function TradeForm({
     entryPriceInput?: string;
     exitPriceInput?: string;
   }) {
+    const nextExit = overrides.exitPriceInput ?? exitPriceInput;
+    if (nextExit.trim() && !closeTime.trim()) {
+      const nowLocal = toLocalDateTimeInput(null);
+      setCloseTime(openTime && nowLocal < openTime ? openTime : nowLocal);
+    }
     if (pnlManuallyEdited) return;
     const est = calculateGrossPnlUsd({
       symbol: overrides.symbol ?? symbol,
       direction: overrides.direction ?? direction,
       lotSize: parseOptionalNumber(overrides.lotSizeInput ?? lotSizeInput),
       entryPrice: parseOptionalNumber(overrides.entryPriceInput ?? entryPriceInput),
-      exitPrice: parseOptionalNumber(overrides.exitPriceInput ?? exitPriceInput),
+      exitPrice: parseOptionalNumber(nextExit),
     });
     setPnlUsdInput(est != null ? String(est) : "");
+  }
+
+  function autoFillCloseTimeIfClosed() {
+    if (!closeTime.trim()) {
+      const nowLocal = toLocalDateTimeInput(null);
+      setCloseTime(openTime && nowLocal < openTime ? openTime : nowLocal);
+    }
   }
 
   function toggleTag(
@@ -475,7 +487,9 @@ export function TradeForm({
     const exit = parseOptionalNumber(exitPriceInput);
     const pnl = parseOptionalNumber(pnlUsdInput);
     const openIso = toIsoOrNull(openTime);
-    const closeIso = toIsoOrNull(closeTime);
+    const rawCloseIso = toIsoOrNull(closeTime);
+    const closeIso =
+      rawCloseIso ?? (pnl != null || exit != null ? openIso : null);
 
     if (!normalizedSym) {
       setPersistedBooleans({ "tradelog:form:details": true });
@@ -983,12 +997,27 @@ export function TradeForm({
             </div>
 
             <div>
-              <label
-                htmlFor="trade-close-time"
-                className="mb-1.5 block text-xs font-medium text-zinc-400"
-              >
-                Close Time (if closed)
-              </label>
+              <div className="mb-1.5 flex items-center justify-between text-xs font-medium text-zinc-400">
+                <label htmlFor="trade-close-time">Close Time (if closed)</label>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCloseTime(toLocalDateTimeInput(null))}
+                    className="font-mono text-[11px] text-emerald-400 hover:text-emerald-300"
+                  >
+                    Now
+                  </button>
+                  {closeTime && (
+                    <button
+                      type="button"
+                      onClick={() => setCloseTime("")}
+                      className="font-mono text-[11px] text-zinc-500 hover:text-zinc-300"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
               <input
                 id="trade-close-time"
                 type="datetime-local"
@@ -1028,8 +1057,12 @@ export function TradeForm({
                 step="0.01"
                 value={pnlUsdInput}
                 onChange={(e) => {
-                  setPnlUsdInput(e.target.value);
-                  setPnlManuallyEdited(e.target.value.trim().length > 0);
+                  const nextVal = e.target.value;
+                  setPnlUsdInput(nextVal);
+                  setPnlManuallyEdited(nextVal.trim().length > 0);
+                  if (nextVal.trim().length > 0) {
+                    autoFillCloseTimeIfClosed();
+                  }
                 }}
                 placeholder="Leave blank if open"
                 className={`w-full rounded-lg border bg-zinc-950 px-3 py-2 font-mono text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none ${

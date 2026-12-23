@@ -61,7 +61,6 @@ export default async function ReviewsPage() {
       .from("trades")
       .select(REVIEW_TRADE_SELECT_COLS)
       .eq("account_id", activeAccount.id)
-      .not("close_time", "is", null)
       .not("pnl_usd", "is", null)
       .order("close_time", { ascending: true });
 

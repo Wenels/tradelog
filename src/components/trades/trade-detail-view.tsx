@@ -332,7 +332,17 @@ export function TradeDetailView({ trade, account, pipSizeMap, userId }: TradeDet
             <FieldRow label="Take Profit" value={trade.take_profit ?? "—"} mono />
             <FieldRow label="Exit Price" value={trade.exit_price ?? "—"} mono />
             <FieldRow label="Open Time" value={formatDT(trade.open_time)} />
-            <FieldRow label="Close Time" value={formatDT(trade.close_time)} muted={!trade.close_time} />
+            <FieldRow
+              label="Close Time"
+              value={
+                trade.close_time
+                  ? formatDT(trade.close_time)
+                  : trade.pnl_usd != null
+                  ? "Not set (grouped by Open Time)"
+                  : "—"
+              }
+              muted={!trade.close_time}
+            />
             <FieldRow
               label="TP / Planned R:R"
               value={

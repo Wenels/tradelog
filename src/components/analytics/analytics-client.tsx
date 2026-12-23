@@ -107,7 +107,6 @@ export function AnalyticsClient({
         .from("trades")
         .select(ANALYTICS_TRADE_SELECT_COLS)
         .eq("account_id", activeAccount.id)
-        .not("close_time", "is", null)
         .not("pnl_usd", "is", null)
         .order("close_time", { ascending: true });
 
@@ -118,10 +117,14 @@ export function AnalyticsClient({
         query = query.eq("symbol", symbolFilter);
       }
       if (gteIso) {
-        query = query.gte("close_time", gteIso);
+        query = query.or(
+          `close_time.gte.${gteIso},and(close_time.is.null,open_time.gte.${gteIso})`
+        );
       }
       if (lteIso) {
-        query = query.lte("close_time", lteIso);
+        query = query.or(
+          `close_time.lte.${lteIso},and(close_time.is.null,open_time.lte.${lteIso})`
+        );
       }
 
       const { data, error } = await query;

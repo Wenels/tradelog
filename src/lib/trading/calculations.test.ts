@@ -41,6 +41,7 @@ import {
   getSupportedIanaTimezones,
   getWeekBoundsForDateKey,
   isValidIanaTimezone,
+  normalizeClosedTrades,
   normalizeImportedSymbol,
   parseCsvText,
   parseCsvTimestamp,
@@ -1240,5 +1241,74 @@ describe("Phase 8: Exness CSV import and backup export", () => {
     assert.equal(parsedBack.rows[0][2], "Exness Demo");
     assert.equal(parsedBack.rows[0][4], "XAUUSD");
     assert.ok(exported.includes('""no"" rushing'));
+  });
+});
+
+describe("Closed trade fallback when close_time is null", () => {
+  it("includes closed trades (pnl_usd != null) without close_time using open_time, while excluding open trades", () => {
+    const raw: DashboardTradeInput[] = [
+      {
+        id: "dec22_loss",
+        symbol: "XAUUSD",
+        direction: "sell",
+        open_time: "2026-12-22T06:45:00Z", // 09:45 AM Africa/Nairobi
+        close_time: null,
+        pnl_usd: -81.09,
+        risk_usd: 100.95,
+        r_multiple: -0.8,
+        session: "London",
+        entry_type: "Other",
+        is_sample: false,
+      },
+      {
+        id: "dec22_win",
+        symbol: "XAUUSD",
+        direction: "sell",
+        open_time: "2026-12-22T16:10:00Z", // 07:10 PM Africa/Nairobi
+        close_time: null,
+        pnl_usd: 43.7,
+        risk_usd: 91.35,
+        r_multiple: 0.48,
+        session: "New York",
+        entry_type: "Supply-Demand",
+        is_sample: false,
+      },
+      {
+        id: "still_open",
+        symbol: "XAUUSD",
+        direction: "buy",
+        open_time: "2026-12-22T18:00:00Z",
+        close_time: null,
+        pnl_usd: null,
+        risk_usd: 50,
+        r_multiple: null,
+        session: "New York",
+        entry_type: "FVG",
+        is_sample: false,
+      },
+    ];
+
+    const normalized = normalizeClosedTrades(raw);
+    assert.equal(normalized.length, 2);
+    assert.equal(normalized[0].close_time, "2026-12-22T06:45:00Z");
+
+    const filtered = filterDashboardTrades(raw, {
+      includeSample: false,
+      timezone: "Africa/Nairobi",
+      startKey: "2026-12-22",
+      endKey: "2026-12-22",
+    });
+    assert.equal(filtered.inRange.length, 2);
+
+    const dailyMap = buildDailyPnlMap(filtered.inRange, {
+      timezone: "Africa/Nairobi",
+      breakevenThresholdUsd: 0.5,
+    });
+    const dec22 = dailyMap.get("2026-12-22");
+    assert.ok(dec22);
+    assert.equal(dec22.tradeCount, 2);
+    assert.equal(dec22.netPnlUsd, -37.39);
+    assert.equal(dec22.wins, 1);
+    assert.equal(dec22.losses, 1);
   });
 });

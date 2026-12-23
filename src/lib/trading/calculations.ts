@@ -1017,16 +1017,63 @@ export function getUtcPaddedDateBounds(
   return { gteIso, lteIso };
 }
 
+/**
+ * Returns a valid close_time string, falling back to open_time if a closed trade
+ * (pnl_usd != null) was saved without an explicit close timestamp.
+ */
+export function resolveEffectiveCloseTime(trade: {
+  open_time: string;
+  close_time: string | null;
+}): string | null {
+  if (
+    trade.close_time != null &&
+    trade.close_time.trim() !== "" &&
+    !Number.isNaN(new Date(trade.close_time).getTime())
+  ) {
+    return trade.close_time;
+  }
+  if (
+    trade.open_time &&
+    trade.open_time.trim() !== "" &&
+    !Number.isNaN(new Date(trade.open_time).getTime())
+  ) {
+    return trade.open_time;
+  }
+  return null;
+}
+
+/**
+ * Returns true if the trade has valid realized P&L and a valid close (or fallback open) timestamp.
+ */
 export function isClosedDashboardTrade(
   trade: DashboardTradeInput
 ): trade is ClosedDashboardTrade {
   return (
-    trade.close_time != null &&
-    trade.close_time.trim() !== "" &&
-    !Number.isNaN(new Date(trade.close_time).getTime()) &&
     trade.pnl_usd != null &&
-    Number.isFinite(trade.pnl_usd)
+    Number.isFinite(trade.pnl_usd) &&
+    resolveEffectiveCloseTime(trade) !== null
   );
+}
+
+/**
+ * Maps any closed trade (pnl_usd != null) so close_time is always populated
+ * (falling back to open_time when close_time is null). Open trades are omitted.
+ */
+export function normalizeClosedTrades<T extends DashboardTradeInput>(
+  trades: readonly T[]
+): Array<T & ClosedDashboardTrade> {
+  const result: Array<T & ClosedDashboardTrade> = [];
+  for (const t of trades) {
+    if (t.pnl_usd == null || !Number.isFinite(t.pnl_usd)) continue;
+    const effectiveClose = resolveEffectiveCloseTime(t);
+    if (!effectiveClose) continue;
+    result.push({
+      ...t,
+      close_time: effectiveClose,
+      pnl_usd: t.pnl_usd,
+    });
+  }
+  return result;
 }
 
 export function sortClosedTradesAscending<T extends ClosedDashboardTrade>(
@@ -1082,10 +1129,7 @@ export function filterDashboardTrades<T extends DashboardTradeInput>(
       : null;
 
   const closedMatchingSymbolAndSample = sortClosedTradesAscending(
-    trades.filter((t): t is T & ClosedDashboardTrade => {
-      if (!isClosedDashboardTrade(t)) {
-        return false;
-      }
+    normalizeClosedTrades(trades).filter((t) => {
       if (!options.includeSample && t.is_sample) {
         return false;
       }
@@ -3069,7 +3113,7 @@ export function evaluateAccountGuardrails(
 
   // 1. Consecutive losses across closed trades (ordered by close_time)
   const closedOrdered = sortClosedTradesAscending(
-    scopedTrades.filter(isClosedDashboardTrade)
+    normalizeClosedTrades(scopedTrades)
   );
   let consecutiveLosses = 0;
   for (let i = closedOrdered.length - 1; i >= 0; i--) {
@@ -3089,15 +3133,14 @@ export function evaluateAccountGuardrails(
 
   for (const trade of scopedTrades) {
     const openKey = formatDateKeyInTimezone(trade.open_time, tz);
-    const closeKey = trade.close_time
-      ? formatDateKeyInTimezone(trade.close_time, tz)
+    const hasPnl = trade.pnl_usd != null && Number.isFinite(trade.pnl_usd);
+    const effectiveClose = hasPnl ? resolveEffectiveCloseTime(trade) : trade.close_time;
+    const closeKey = effectiveClose
+      ? formatDateKeyInTimezone(effectiveClose, tz)
       : "";
 
     const isOpenedToday = openKey === todayKey;
-    const isClosedToday =
-      closeKey === todayKey &&
-      trade.pnl_usd != null &&
-      Number.isFinite(trade.pnl_usd);
+    const isClosedToday = closeKey === todayKey && hasPnl;
 
     if (isOpenedToday) {
       todayTradeCount += 1;
@@ -3204,8 +3247,7 @@ export function buildWeeklyReviewSummary(
   const includeSample = options.includeSample ?? false;
 
   const weekTrades = sortClosedTradesAscending(
-    trades.filter((t): t is ClosedReviewTrade => {
-      if (!isClosedDashboardTrade(t)) return false;
+    normalizeClosedTrades(trades).filter((t) => {
       if (!includeSample && t.is_sample) return false;
       const closeKey = formatDateKeyInTimezone(t.close_time, tz);
       return Boolean(
