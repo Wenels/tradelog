@@ -4,6 +4,8 @@ import {
   DEFAULT_MISTAKE_TAGS,
   DEFAULT_PIP_SIZES,
   ensureUserSettings,
+  resolveChecklistItems,
+  resolveEntryTypes,
 } from "@/lib/supabase/ensure-user-settings";
 import { getAccountsWithBalances } from "@/lib/accounts/account-balances";
 import { TradeForm } from "@/components/trades/trade-form";
@@ -63,6 +65,11 @@ export default async function EditTradePage({ params }: EditTradePageProps) {
       availableMistakeTags={
         settings?.custom_mistake_tags ?? DEFAULT_MISTAKE_TAGS
       }
+      userId={user?.id}
+      availableEntryTypes={resolveEntryTypes(settings?.custom_entry_types)}
+      availableChecklistItems={resolveChecklistItems(
+        settings?.custom_checklist_items
+      )}
       initialTrade={tradeRes.data}
     />
   );

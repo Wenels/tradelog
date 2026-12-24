@@ -1,12 +1,19 @@
 import { createClient } from "@/lib/supabase/server";
 import { resolveActiveAccount } from "@/lib/accounts/active-account";
+import {
+  ensureUserSettings,
+  resolveEntryTypes,
+} from "@/lib/supabase/ensure-user-settings";
 import { TradesTable } from "@/components/trades/trades-table";
 import { BUCKET } from "@/lib/screenshots/storage";
 
 export default async function TradesPage() {
   const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
 
-  const [tradesRes, accountsRes] = await Promise.all([
+  const [tradesRes, accountsRes, settings] = await Promise.all([
     supabase
       .from("trades")
       .select("*")
@@ -15,6 +22,7 @@ export default async function TradesPage() {
       .from("accounts")
       .select("*")
       .order("created_at", { ascending: true }),
+    user ? ensureUserSettings(supabase, user.id) : Promise.resolve(null),
   ]);
 
   if (tradesRes.error) {
@@ -81,6 +89,7 @@ export default async function TradesPage() {
       trades={trades}
       accounts={accounts}
       activeAccountId={activeAccount?.id ?? null}
+      availableEntryTypes={resolveEntryTypes(settings?.custom_entry_types)}
       thumbnailMap={thumbnailMap}
     />
   );

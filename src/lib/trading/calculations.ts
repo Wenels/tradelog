@@ -1617,6 +1617,86 @@ const ENTRY_TYPE_COLORS: Record<string, string> = {
   Untagged: "#71717a",
 };
 
+const CUSTOM_SERIES_COLORS = [
+  "#ec4899",
+  "#14b8a6",
+  "#f97316",
+  "#84cc16",
+  "#06b6d4",
+  "#e879f9",
+] as const;
+
+const KNOWN_CHECKLIST_LABELS: Record<string, string> = {
+  htf_bias_confirmed: "4H bias confirmed",
+  m15_bos: "15M Break of Structure (BOS)",
+  zone_premium_discount: "Zone in premium (sell) / discount (buy)",
+  not_ranging: "Not a ranging market",
+  sl_at_invalidation: "SL placed at structural invalidation",
+};
+
+/**
+ * Generates a unique snake_case key for a user-defined checklist confluence.
+ */
+export function createChecklistItemKey(
+  label: string,
+  existingKeys: readonly string[]
+): string {
+  const base = label
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  const prefix = base || "confluence";
+  const taken = new Set(existingKeys);
+  if (!taken.has(prefix)) return prefix;
+  let suffix = 2;
+  while (taken.has(`${prefix}_${suffix}`)) {
+    suffix += 1;
+  }
+  return `${prefix}_${suffix}`;
+}
+
+/**
+ * Converts a stored checklist key back into a readable label when an item is
+ * no longer in the active template (e.g., on older historical trades).
+ */
+export function formatChecklistItemLabel(
+  key: string,
+  configured: ReadonlyArray<{ key: string; label: string }> = []
+): string {
+  const match = configured.find((c) => c.key === key);
+  if (match) return match.label;
+  if (KNOWN_CHECKLIST_LABELS[key]) return KNOWN_CHECKLIST_LABELS[key];
+  return key
+    .replace(/_/g, " ")
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+/**
+ * Produces a short badge abbreviation (2-4 chars) for any entry type name.
+ */
+export function getEntryTypeShortLabel(entryType: string): string {
+  const fixed: Record<string, string> = {
+    FVG: "FVG",
+    "Breaker Block": "BB",
+    "Order Block": "OB",
+    "Supply-Demand": "SD",
+    Other: "OTH",
+  };
+  if (fixed[entryType]) return fixed[entryType];
+  const words = entryType
+    .trim()
+    .split(/[\s\-_/]+/)
+    .filter(Boolean);
+  if (words.length >= 2) {
+    return words
+      .slice(0, 3)
+      .map((w) => w[0].toUpperCase())
+      .join("");
+  }
+  return entryType.trim().slice(0, 4).toUpperCase();
+}
+
 const SESSION_ORDER = ["Asia", "London", "New York", "Untagged"] as const;
 
 const SESSION_COLORS: Record<string, string> = {
@@ -1647,13 +1727,18 @@ function buildCountSlices(
       });
     }
   }
+  let extraColorIdx = 0;
   for (const [key, count] of counts.entries()) {
     if (!orderedKeys.includes(key) && count > 0) {
+      const color =
+        colors[key] ??
+        CUSTOM_SERIES_COLORS[extraColorIdx % CUSTOM_SERIES_COLORS.length];
+      extraColorIdx += 1;
       items.push({
         name: key,
         count,
         percent: roundTo((count / total) * 100, 1),
-        color: colors[key] ?? "#71717a",
+        color,
       });
     }
   }

@@ -29,12 +29,15 @@ import {
   calculateRMultiple,
   classifyTradeOutcome,
   countMistakeOccurrences,
+  createChecklistItemKey,
   evaluateAccountGuardrails,
   exportTradesToCsv,
   filterDashboardTrades,
+  formatChecklistItemLabel,
   formatDateKeyInTimezone,
   getContractSize,
   getDateRangeDateKeys,
+  getEntryTypeShortLabel,
   getPipSize,
   getPipValueForLot,
   getPipValuePerLot,
@@ -1310,5 +1313,71 @@ describe("Closed trade fallback when close_time is null", () => {
     assert.equal(dec22.netPnlUsd, -37.39);
     assert.equal(dec22.wins, 1);
     assert.equal(dec22.losses, 1);
+  });
+});
+
+describe("Custom checklist confluences and custom entry types", () => {
+  it("generates collision-free checklist keys and resolves custom labels", () => {
+    const k1 = createChecklistItemKey("Liquidity Sweep Confirmed", ["htf_bias_confirmed"]);
+    assert.equal(k1, "liquidity_sweep_confirmed");
+
+    const k2 = createChecklistItemKey("Liquidity Sweep Confirmed!", [
+      "htf_bias_confirmed",
+      k1,
+    ]);
+    assert.equal(k2, "liquidity_sweep_confirmed_2");
+
+    assert.equal(
+      formatChecklistItemLabel(k1, [{ key: k1, label: "Liquidity Sweep Confirmed" }]),
+      "Liquidity Sweep Confirmed"
+    );
+    assert.equal(
+      formatChecklistItemLabel("smt_divergence"),
+      "Smt Divergence"
+    );
+  });
+
+  it("formats custom entry type pills and includes custom setups in breakdowns & edge analytics", () => {
+    assert.equal(getEntryTypeShortLabel("FVG"), "FVG");
+    assert.equal(getEntryTypeShortLabel("Liquidity Sweep"), "LS");
+    assert.equal(getEntryTypeShortLabel("Inverse FVG Setup"), "IFS");
+    assert.equal(getEntryTypeShortLabel("Sweep"), "SWEE");
+
+    const trades: ClosedAnalyticsTrade[] = [
+      {
+        id: "cust1",
+        symbol: "XAUUSD",
+        direction: "buy",
+        open_time: "2026-12-23T08:00:00Z",
+        close_time: "2026-12-23T10:00:00Z",
+        pnl_usd: 120,
+        risk_usd: 40,
+        r_multiple: 3,
+        sl_pips: 40,
+        tp_pips: 120,
+        session: "London",
+        htf_bias: "bullish",
+        bias_flip_recent: false,
+        entry_type: "Liquidity Sweep",
+        zone_correct: true,
+        liquidity_target: true,
+        be_hit: false,
+        partial_taken: false,
+        reached_tp_after_exit: false,
+        checklist_passed: true,
+        followed_plan: true,
+        is_sample: false,
+      },
+    ];
+
+    const breakdowns = buildDashboardBreakdowns(trades, 0.5);
+    assert.equal(breakdowns.entryTypePie[0].name, "Liquidity Sweep");
+    assert.notEqual(breakdowns.entryTypePie[0].color, "#71717a");
+
+    const edge = buildEdgeAnalytics(trades, 0.5);
+    const customRow = edge.byEntryType.find((r) => r.key === "Liquidity Sweep");
+    assert.ok(customRow);
+    assert.equal(customRow.count, 1);
+    assert.equal(customRow.averageR, 3);
   });
 });
