@@ -5,6 +5,8 @@ import {
   DEFAULT_PIP_SIZES,
   DEFAULT_TIMEZONE,
   ensureUserSettings,
+  resolveChecklistItems,
+  resolveEntryTypes,
 } from "@/lib/supabase/ensure-user-settings";
 import { resolveActiveAccount } from "@/lib/accounts/active-account";
 import { getAccountsWithBalances } from "@/lib/accounts/account-balances";
@@ -91,6 +93,11 @@ export default async function NewTradePage({ searchParams }: NewTradePageProps) 
       availableMistakeTags={
         settings?.custom_mistake_tags ?? DEFAULT_MISTAKE_TAGS
       }
+      userId={user?.id}
+      availableEntryTypes={resolveEntryTypes(settings?.custom_entry_types)}
+      availableChecklistItems={resolveChecklistItems(
+        settings?.custom_checklist_items
+      )}
       topRules={rulesRes.data ?? []}
       topWeakness={weaknessesRes.data?.[0] ?? null}
       guardrailTrades={accountTrades}

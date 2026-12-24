@@ -25,6 +25,7 @@ import {
   filterDashboardTrades,
   getDateRangeDateKeys,
   getUtcPaddedDateBounds,
+  normalizeClosedTrades,
   PSYCHOLOGY_TRADE_SELECT_COLS,
   sortClosedTradesAscending,
   type ClosedPsychologyTrade,
@@ -116,7 +117,6 @@ export function PsychologyClient({
         .from("trades")
         .select(PSYCHOLOGY_TRADE_SELECT_COLS)
         .eq("account_id", activeAccount.id)
-        .not("close_time", "is", null)
         .not("pnl_usd", "is", null)
         .order("close_time", { ascending: true });
 
@@ -127,10 +127,14 @@ export function PsychologyClient({
         rangeQuery = rangeQuery.eq("symbol", symbolFilter);
       }
       if (gteIso) {
-        rangeQuery = rangeQuery.gte("close_time", gteIso);
+        rangeQuery = rangeQuery.or(
+          `close_time.gte.${gteIso},and(close_time.is.null,open_time.gte.${gteIso})`
+        );
       }
       if (lteIso) {
-        rangeQuery = rangeQuery.lte("close_time", lteIso);
+        rangeQuery = rangeQuery.or(
+          `close_time.lte.${lteIso},and(close_time.is.null,open_time.lte.${lteIso})`
+        );
       }
 
       // Full account closed sequence for consecutive-loss and 8-week weakness tracking
@@ -138,7 +142,6 @@ export function PsychologyClient({
         .from("trades")
         .select(PSYCHOLOGY_TRADE_SELECT_COLS)
         .eq("account_id", activeAccount.id)
-        .not("close_time", "is", null)
         .not("pnl_usd", "is", null)
         .order("close_time", { ascending: true });
       if (!includeSample) {
@@ -202,11 +205,8 @@ export function PsychologyClient({
   const accountClosedSequence = useMemo(
     () =>
       sortClosedTradesAscending(
-        allSampledTrades.filter(
-          (t): t is ClosedPsychologyTrade =>
-            t.close_time != null &&
-            t.pnl_usd != null &&
-            (includeSample || !t.is_sample)
+        normalizeClosedTrades(allSampledTrades).filter(
+          (t) => includeSample || !t.is_sample
         )
       ),
     [allSampledTrades, includeSample]

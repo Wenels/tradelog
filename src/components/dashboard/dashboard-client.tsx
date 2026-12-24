@@ -30,6 +30,7 @@ import {
   formatDateKeyInTimezone,
   getDateRangeDateKeys,
   getUtcPaddedDateBounds,
+  resolveEffectiveCloseTime,
   summarizeDashboardStats,
   type ClosedDashboardTrade,
   type DashboardTradeInput,
@@ -146,7 +147,6 @@ export function DashboardClient({
           .from("trades")
           .select(DASHBOARD_TRADE_SELECT_COLS)
           .eq("account_id", activeAccount.id)
-          .not("close_time", "is", null)
           .not("pnl_usd", "is", null)
           .order("close_time", { ascending: true });
 
@@ -157,10 +157,14 @@ export function DashboardClient({
           query = query.eq("symbol", symbolFilter);
         }
         if (gteIso) {
-          query = query.gte("close_time", gteIso);
+          query = query.or(
+            `close_time.gte.${gteIso},and(close_time.is.null,open_time.gte.${gteIso})`
+          );
         }
         if (lteIso) {
-          query = query.lte("close_time", lteIso);
+          query = query.or(
+            `close_time.lte.${lteIso},and(close_time.is.null,open_time.lte.${lteIso})`
+          );
         }
 
         // Also fetch account-wide closed + open trades for balance and guardrails
@@ -193,7 +197,7 @@ export function DashboardClient({
           if (r.is_sample) {
             anySample = true;
           }
-          if (r.close_time != null && r.pnl_usd != null) {
+          if (r.pnl_usd != null) {
             const pnl = r.pnl_usd;
             sumAll += pnl;
             if (!r.is_sample) {
@@ -201,7 +205,10 @@ export function DashboardClient({
             }
 
             if (dateBounds.startKey && (useSample || !r.is_sample)) {
-              const closeDate = formatDateKeyInTimezone(r.close_time, timezone);
+              const effectiveClose = resolveEffectiveCloseTime(r);
+              const closeDate = effectiveClose
+                ? formatDateKeyInTimezone(effectiveClose, timezone)
+                : "";
               if (closeDate && closeDate < dateBounds.startKey) {
                 priorSum += pnl;
               }

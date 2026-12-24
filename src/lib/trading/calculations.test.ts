@@ -29,18 +29,22 @@ import {
   calculateRMultiple,
   classifyTradeOutcome,
   countMistakeOccurrences,
+  createChecklistItemKey,
   evaluateAccountGuardrails,
   exportTradesToCsv,
   filterDashboardTrades,
+  formatChecklistItemLabel,
   formatDateKeyInTimezone,
   getContractSize,
   getDateRangeDateKeys,
+  getEntryTypeShortLabel,
   getPipSize,
   getPipValueForLot,
   getPipValuePerLot,
   getSupportedIanaTimezones,
   getWeekBoundsForDateKey,
   isValidIanaTimezone,
+  normalizeClosedTrades,
   normalizeImportedSymbol,
   parseCsvText,
   parseCsvTimestamp,
@@ -1240,5 +1244,140 @@ describe("Phase 8: Exness CSV import and backup export", () => {
     assert.equal(parsedBack.rows[0][2], "Exness Demo");
     assert.equal(parsedBack.rows[0][4], "XAUUSD");
     assert.ok(exported.includes('""no"" rushing'));
+  });
+});
+
+describe("Closed trade fallback when close_time is null", () => {
+  it("includes closed trades (pnl_usd != null) without close_time using open_time, while excluding open trades", () => {
+    const raw: DashboardTradeInput[] = [
+      {
+        id: "dec22_loss",
+        symbol: "XAUUSD",
+        direction: "sell",
+        open_time: "2026-12-22T06:45:00Z", // 09:45 AM Africa/Nairobi
+        close_time: null,
+        pnl_usd: -81.09,
+        risk_usd: 100.95,
+        r_multiple: -0.8,
+        session: "London",
+        entry_type: "Other",
+        is_sample: false,
+      },
+      {
+        id: "dec22_win",
+        symbol: "XAUUSD",
+        direction: "sell",
+        open_time: "2026-12-22T16:10:00Z", // 07:10 PM Africa/Nairobi
+        close_time: null,
+        pnl_usd: 43.7,
+        risk_usd: 91.35,
+        r_multiple: 0.48,
+        session: "New York",
+        entry_type: "Supply-Demand",
+        is_sample: false,
+      },
+      {
+        id: "still_open",
+        symbol: "XAUUSD",
+        direction: "buy",
+        open_time: "2026-12-22T18:00:00Z",
+        close_time: null,
+        pnl_usd: null,
+        risk_usd: 50,
+        r_multiple: null,
+        session: "New York",
+        entry_type: "FVG",
+        is_sample: false,
+      },
+    ];
+
+    const normalized = normalizeClosedTrades(raw);
+    assert.equal(normalized.length, 2);
+    assert.equal(normalized[0].close_time, "2026-12-22T06:45:00Z");
+
+    const filtered = filterDashboardTrades(raw, {
+      includeSample: false,
+      timezone: "Africa/Nairobi",
+      startKey: "2026-12-22",
+      endKey: "2026-12-22",
+    });
+    assert.equal(filtered.inRange.length, 2);
+
+    const dailyMap = buildDailyPnlMap(filtered.inRange, {
+      timezone: "Africa/Nairobi",
+      breakevenThresholdUsd: 0.5,
+    });
+    const dec22 = dailyMap.get("2026-12-22");
+    assert.ok(dec22);
+    assert.equal(dec22.tradeCount, 2);
+    assert.equal(dec22.netPnlUsd, -37.39);
+    assert.equal(dec22.wins, 1);
+    assert.equal(dec22.losses, 1);
+  });
+});
+
+describe("Custom checklist confluences and custom entry types", () => {
+  it("generates collision-free checklist keys and resolves custom labels", () => {
+    const k1 = createChecklistItemKey("Liquidity Sweep Confirmed", ["htf_bias_confirmed"]);
+    assert.equal(k1, "liquidity_sweep_confirmed");
+
+    const k2 = createChecklistItemKey("Liquidity Sweep Confirmed!", [
+      "htf_bias_confirmed",
+      k1,
+    ]);
+    assert.equal(k2, "liquidity_sweep_confirmed_2");
+
+    assert.equal(
+      formatChecklistItemLabel(k1, [{ key: k1, label: "Liquidity Sweep Confirmed" }]),
+      "Liquidity Sweep Confirmed"
+    );
+    assert.equal(
+      formatChecklistItemLabel("smt_divergence"),
+      "Smt Divergence"
+    );
+  });
+
+  it("formats custom entry type pills and includes custom setups in breakdowns & edge analytics", () => {
+    assert.equal(getEntryTypeShortLabel("FVG"), "FVG");
+    assert.equal(getEntryTypeShortLabel("Liquidity Sweep"), "LS");
+    assert.equal(getEntryTypeShortLabel("Inverse FVG Setup"), "IFS");
+    assert.equal(getEntryTypeShortLabel("Sweep"), "SWEE");
+
+    const trades: ClosedAnalyticsTrade[] = [
+      {
+        id: "cust1",
+        symbol: "XAUUSD",
+        direction: "buy",
+        open_time: "2026-12-23T08:00:00Z",
+        close_time: "2026-12-23T10:00:00Z",
+        pnl_usd: 120,
+        risk_usd: 40,
+        r_multiple: 3,
+        sl_pips: 40,
+        tp_pips: 120,
+        session: "London",
+        htf_bias: "bullish",
+        bias_flip_recent: false,
+        entry_type: "Liquidity Sweep",
+        zone_correct: true,
+        liquidity_target: true,
+        be_hit: false,
+        partial_taken: false,
+        reached_tp_after_exit: false,
+        checklist_passed: true,
+        followed_plan: true,
+        is_sample: false,
+      },
+    ];
+
+    const breakdowns = buildDashboardBreakdowns(trades, 0.5);
+    assert.equal(breakdowns.entryTypePie[0].name, "Liquidity Sweep");
+    assert.notEqual(breakdowns.entryTypePie[0].color, "#71717a");
+
+    const edge = buildEdgeAnalytics(trades, 0.5);
+    const customRow = edge.byEntryType.find((r) => r.key === "Liquidity Sweep");
+    assert.ok(customRow);
+    assert.equal(customRow.count, 1);
+    assert.equal(customRow.averageR, 3);
   });
 });

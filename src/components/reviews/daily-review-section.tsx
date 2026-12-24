@@ -6,8 +6,12 @@ import { useRouter } from "next/navigation";
 import {
   CalendarCheck2,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  Edit3,
   Loader2,
   Save,
   Trash2,
@@ -22,6 +26,7 @@ import {
   getTodayDateKeyInTimezone,
   type ClosedReviewTrade,
 } from "@/lib/trading/calculations";
+import { CollapsibleSection } from "@/components/ui/collapsible-section";
 
 type DailyReviewSectionProps = {
   userId: string;
@@ -101,6 +106,23 @@ export function DailyReviewSection({
   const [deleting, setDeleting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [expandedReviewIds, setExpandedReviewIds] = useState<Record<string, boolean>>({});
+  const [showAllReviews, setShowAllReviews] = useState(false);
+
+  function toggleReviewExpanded(id: string) {
+    setExpandedReviewIds((prev) => ({
+      ...prev,
+      [id]: !prev[id],
+    }));
+  }
+
+  function setAllReviewsExpanded(expanded: boolean) {
+    const next: Record<string, boolean> = {};
+    for (const r of reviews) {
+      next[r.id] = expanded;
+    }
+    setExpandedReviewIds(next);
+  }
 
   function selectDate(nextDate: string) {
     setSelectedDate(nextDate);
@@ -609,51 +631,160 @@ export function DailyReviewSection({
       </div>
 
       {/* Recent Daily Reviews */}
-      {reviews.length > 0 && (
-        <section className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5">
-          <h3 className="mb-3 text-sm font-semibold text-zinc-100">
-            Recent Daily Reviews ({reviews.length})
-          </h3>
-          <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
-            {reviews.slice(0, 6).map((rev) => (
-              <button
-                key={rev.id}
-                type="button"
-                onClick={() => selectDate(rev.date)}
-                className={`rounded-xl border p-3.5 text-left transition ${
-                  selectedDate === rev.date
-                    ? "border-emerald-500/50 bg-emerald-500/5"
-                    : "border-zinc-800 bg-zinc-950/60 hover:border-zinc-700"
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono text-xs font-semibold text-zinc-200">
-                    {rev.date}
-                  </span>
-                  <div className="flex items-center gap-1.5 text-[10px]">
-                    <span className="rounded bg-zinc-800 px-1.5 py-0.5 capitalize text-zinc-300">
-                      {rev.market_condition}
-                    </span>
-                    <span className="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-sky-300">
-                      {rev.followed_rules_score ?? "-"}/5
-                    </span>
-                  </div>
-                </div>
-                {rev.what_went_well && (
-                  <p className="mt-2 line-clamp-2 text-xs text-zinc-300">
-                    + {rev.what_went_well}
-                  </p>
+      {reviews.length > 0 && (() => {
+        const visibleReviews = showAllReviews ? reviews : reviews.slice(0, 6);
+        const allVisibleExpanded =
+          visibleReviews.length > 0 &&
+          visibleReviews.every((r) => Boolean(expandedReviewIds[r.id]));
+
+        return (
+          <CollapsibleSection
+            title={`Recent Daily Reviews (${reviews.length})`}
+            subtitle="Click any card to read the full reflection, or edit to load it into the form above"
+            storageKey="tradelog:reviews:recent-daily"
+            defaultOpen
+            headerActions={
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setAllReviewsExpanded(!allVisibleExpanded)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200"
+                >
+                  {allVisibleExpanded ? (
+                    <>
+                      <ChevronsDownUp className="h-3.5 w-3.5" />
+                      Collapse Cards
+                    </>
+                  ) : (
+                    <>
+                      <ChevronsUpDown className="h-3.5 w-3.5" />
+                      Expand All
+                    </>
+                  )}
+                </button>
+                {reviews.length > 6 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllReviews((prev) => !prev)}
+                    className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs font-medium text-emerald-400 transition hover:border-zinc-700 hover:text-emerald-300"
+                  >
+                    {showAllReviews ? "Show Recent 6" : `Show All (${reviews.length})`}
+                  </button>
                 )}
-                {rev.what_to_improve && (
-                  <p className="mt-1 line-clamp-2 text-xs text-amber-300/90">
-                    → {rev.what_to_improve}
-                  </p>
-                )}
-              </button>
-            ))}
-          </div>
-        </section>
-      )}
+              </div>
+            }
+          >
+            <div className="grid items-start gap-3 md:grid-cols-2 lg:grid-cols-3">
+              {visibleReviews.map((rev) => {
+                const isExpanded = Boolean(expandedReviewIds[rev.id]);
+                const dayPnl = dailyMap.get(rev.date);
+
+                return (
+                  <article
+                    key={rev.id}
+                    className={`rounded-xl border p-3.5 transition ${
+                      selectedDate === rev.date
+                        ? "border-emerald-500/50 bg-emerald-500/5"
+                        : "border-zinc-800 bg-zinc-950/60 hover:border-zinc-700"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => toggleReviewExpanded(rev.id)}
+                        aria-expanded={isExpanded}
+                        className="flex items-center gap-1.5 text-left font-mono text-xs font-semibold text-zinc-200 hover:text-white"
+                      >
+                        <ChevronDown
+                          className={`h-3.5 w-3.5 text-zinc-400 transition-transform duration-200 ${
+                            isExpanded ? "rotate-0" : "-rotate-90"
+                          }`}
+                        />
+                        {rev.date}
+                      </button>
+
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                        {dayPnl && dayPnl.tradeCount > 0 && (
+                          <span
+                            className={`rounded px-1.5 py-0.5 font-mono font-semibold ${
+                              dayPnl.netPnlUsd > 0
+                                ? "bg-emerald-500/15 text-emerald-300"
+                                : dayPnl.netPnlUsd < 0
+                                ? "bg-rose-500/15 text-rose-300"
+                                : "bg-zinc-800 text-zinc-300"
+                            }`}
+                          >
+                            {formatSignedUsd(dayPnl.netPnlUsd)}
+                          </span>
+                        )}
+                        <span className="rounded bg-zinc-800 px-1.5 py-0.5 capitalize text-zinc-300">
+                          {rev.market_condition}
+                        </span>
+                        <span className="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-sky-300">
+                          {rev.followed_rules_score ?? "-"}/5
+                        </span>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => toggleReviewExpanded(rev.id)}
+                      className="mt-2 block w-full text-left focus:outline-none"
+                    >
+                      {rev.what_went_well && (
+                        <p
+                          className={`whitespace-pre-wrap text-xs leading-relaxed text-zinc-300 ${
+                            isExpanded ? "" : "line-clamp-2"
+                          }`}
+                        >
+                          <span className="font-semibold text-emerald-400">+ </span>
+                          {rev.what_went_well}
+                        </p>
+                      )}
+                      {rev.what_to_improve && (
+                        <p
+                          className={`mt-1.5 whitespace-pre-wrap text-xs leading-relaxed text-amber-300/90 ${
+                            isExpanded ? "" : "line-clamp-2"
+                          }`}
+                        >
+                          <span className="font-semibold">→ </span>
+                          {rev.what_to_improve}
+                        </p>
+                      )}
+                      {!rev.what_went_well && !rev.what_to_improve && (
+                        <p className="text-xs italic text-zinc-500">
+                          No notes written for this day.
+                        </p>
+                      )}
+                    </button>
+
+                    <div className="mt-3 flex items-center justify-between border-t border-zinc-800/70 pt-2 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => toggleReviewExpanded(rev.id)}
+                        className="font-medium text-zinc-400 transition hover:text-zinc-200"
+                      >
+                        {isExpanded ? "Show less" : "Read full review"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          selectDate(rev.date);
+                          window.scrollTo({ top: 0, behavior: "smooth" });
+                        }}
+                        className="inline-flex items-center gap-1 font-medium text-emerald-400 transition hover:text-emerald-300"
+                      >
+                        <Edit3 className="h-3 w-3" />
+                        {selectedDate === rev.date ? "Editing" : "Edit"}
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </CollapsibleSection>
+        );
+      })()}
     </div>
   );
 }

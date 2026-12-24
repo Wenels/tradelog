@@ -9,8 +9,8 @@ import type {
   JournalEntryRow,
 } from "@/types/database";
 import {
+  normalizeClosedTrades,
   sortClosedTradesAscending,
-  type ClosedReviewTrade,
   type ReviewTradeInput,
 } from "@/lib/trading/calculations";
 import { DailyReviewSection } from "./daily-review-section";
@@ -44,11 +44,8 @@ export function ReviewsClient({
   const closedTrades = useMemo(
     () =>
       sortClosedTradesAscending(
-        initialTrades.filter(
-          (t): t is ClosedReviewTrade =>
-            t.close_time != null &&
-            t.pnl_usd != null &&
-            (includeSample || !t.is_sample)
+        normalizeClosedTrades(initialTrades).filter(
+          (t) => includeSample || !t.is_sample
         )
       ),
     [initialTrades, includeSample]

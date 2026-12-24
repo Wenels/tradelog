@@ -68,14 +68,13 @@ export default async function DashboardPage() {
         .from("trades")
         .select(DASHBOARD_TRADE_SELECT_COLS)
         .eq("account_id", activeAccount.id)
-        .not("close_time", "is", null)
         .not("pnl_usd", "is", null)
         .order("close_time", { ascending: true }),
       supabase
         .from("trades")
         .select(DASHBOARD_TRADE_SELECT_COLS)
         .eq("account_id", activeAccount.id)
-        .is("close_time", null)
+        .is("pnl_usd", null)
         .order("open_time", { ascending: true }),
     ]);
 

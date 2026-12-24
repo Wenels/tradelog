@@ -15,9 +15,15 @@ import {
   TrendingUp,
   XCircle,
 } from "lucide-react";
-import type { TradeRow, AccountRow, PipSizeMap } from "@/types/database";
+import type {
+  AccountRow,
+  ChecklistConfigItem,
+  PipSizeMap,
+  TradeRow,
+} from "@/types/database";
 import { createClient } from "@/lib/supabase/client";
-import { getPipSize } from "@/lib/trading/calculations";
+import { formatChecklistItemLabel, getPipSize } from "@/lib/trading/calculations";
+import { DEFAULT_CHECKLIST_ITEMS } from "@/lib/supabase/ensure-user-settings";
 import { deleteAllScreenshotsForTrade } from "@/lib/screenshots/storage";
 import { ScreenshotGallery } from "@/components/screenshots/screenshot-gallery";
 import { ScreenshotUploader } from "@/components/screenshots/screenshot-uploader";
@@ -37,6 +43,7 @@ type TradeDetailViewProps = {
   trade: TradeRow;
   account: AccountRow | null;
   pipSizeMap: PipSizeMap;
+  availableChecklistItems?: ChecklistConfigItem[];
   userId: string;
 };
 
@@ -93,7 +100,13 @@ function Tag({
   );
 }
 
-export function TradeDetailView({ trade, account, pipSizeMap, userId }: TradeDetailViewProps) {
+export function TradeDetailView({
+  trade,
+  account,
+  pipSizeMap,
+  availableChecklistItems,
+  userId,
+}: TradeDetailViewProps) {
   const router = useRouter();
   const [deleting, setDeleting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -332,7 +345,17 @@ export function TradeDetailView({ trade, account, pipSizeMap, userId }: TradeDet
             <FieldRow label="Take Profit" value={trade.take_profit ?? "—"} mono />
             <FieldRow label="Exit Price" value={trade.exit_price ?? "—"} mono />
             <FieldRow label="Open Time" value={formatDT(trade.open_time)} />
-            <FieldRow label="Close Time" value={formatDT(trade.close_time)} muted={!trade.close_time} />
+            <FieldRow
+              label="Close Time"
+              value={
+                trade.close_time
+                  ? formatDT(trade.close_time)
+                  : trade.pnl_usd != null
+                  ? "Not set (grouped by Open Time)"
+                  : "—"
+              }
+              muted={!trade.close_time}
+            />
             <FieldRow
               label="TP / Planned R:R"
               value={
@@ -469,27 +492,39 @@ export function TradeDetailView({ trade, account, pipSizeMap, userId }: TradeDet
           }
         >
           <div className="space-y-2">
-            {Object.entries({
-              htf_bias_confirmed: "4H bias confirmed",
-              m15_bos: "15M Break of Structure",
-              zone_premium_discount: "Zone in premium / discount",
-              not_ranging: "Not a ranging market",
-              sl_at_invalidation: "SL at structural invalidation",
-            }).map(([key, label]) => {
-              const checked = Boolean(
-                (trade.checklist_items as Record<string, boolean>)[key]
-              );
-              return (
-                <div key={key} className="flex items-center gap-2 text-sm">
-                  {checked ? (
-                    <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-                  ) : (
-                    <XCircle className="h-4 w-4 text-zinc-700" />
-                  )}
-                  <span className={checked ? "text-zinc-200" : "text-zinc-500"}>{label}</span>
-                </div>
-              );
-            })}
+            {(() => {
+              const base = availableChecklistItems?.length
+                ? availableChecklistItems
+                : DEFAULT_CHECKLIST_ITEMS;
+              const items: ChecklistConfigItem[] = [...base];
+              const storedMap = (trade.checklist_items ?? {}) as Record<
+                string,
+                boolean | undefined
+              >;
+              for (const k of Object.keys(storedMap)) {
+                if (!items.some((item) => item.key === k)) {
+                  items.push({
+                    key: k,
+                    label: formatChecklistItemLabel(k, items),
+                  });
+                }
+              }
+              return items.map(({ key, label }) => {
+                const checked = Boolean(storedMap[key]);
+                return (
+                  <div key={key} className="flex items-center gap-2 text-sm">
+                    {checked ? (
+                      <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                    ) : (
+                      <XCircle className="h-4 w-4 text-zinc-700" />
+                    )}
+                    <span className={checked ? "text-zinc-200" : "text-zinc-500"}>
+                      {label}
+                    </span>
+                  </div>
+                );
+              });
+            })()}
           </div>
         </CollapsibleSection>
       </div>

@@ -12,9 +12,12 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   Loader2,
+  Plus,
   Save,
+  X,
 } from "lucide-react";
 import type {
+  ChecklistConfigItem,
   ChecklistItems,
   Direction,
   EntryType,
@@ -36,17 +39,23 @@ import {
   calculateRMultiple,
   calculateSlPips,
   calculateTpPips,
+  createChecklistItemKey,
   DEFAULT_APP_TIMEZONE,
   DEFAULT_BREAKEVEN_USD,
   EMOTIONS_AFTER_OPTIONS,
   EMOTIONS_BEFORE_OPTIONS,
   evaluateAccountGuardrails,
+  formatChecklistItemLabel,
   getPipSize,
   MENTAL_STATE_LABELS,
   normalizeSymbol,
   type DashboardTradeInput,
 } from "@/lib/trading/calculations";
-import { DEFAULT_MISTAKE_TAGS } from "@/lib/supabase/ensure-user-settings";
+import {
+  DEFAULT_CHECKLIST_ITEMS,
+  DEFAULT_ENTRY_TYPES,
+  DEFAULT_MISTAKE_TAGS,
+} from "@/lib/supabase/ensure-user-settings";
 import { PositionSizeCalculator } from "@/components/calculator/position-size-calculator";
 import { GuardrailBanners } from "@/components/dashboard/guardrails-and-reminders";
 import { CollapsibleSection } from "@/components/ui/collapsible-section";
@@ -63,27 +72,6 @@ const FORM_SECTION_KEYS = [
 
 const COMMON_SYMBOLS = ["XAUUSD", "EURUSD", "GBPAUD"] as const;
 const SESSIONS: TradingSession[] = ["Asia", "London", "New York"];
-const ENTRY_TYPES: EntryType[] = [
-  "FVG",
-  "Breaker Block",
-  "Order Block",
-  "Supply-Demand",
-  "Other",
-];
-
-const CHECKLIST_FIELDS: Array<{
-  key: keyof ChecklistItems;
-  label: string;
-}> = [
-  { key: "htf_bias_confirmed", label: "4H bias confirmed" },
-  { key: "m15_bos", label: "15M Break of Structure (BOS)" },
-  {
-    key: "zone_premium_discount",
-    label: "Zone in premium (sell) / discount (buy)",
-  },
-  { key: "not_ranging", label: "Not a ranging market" },
-  { key: "sl_at_invalidation", label: "SL placed at structural invalidation" },
-];
 
 function toLocalDateTimeInput(isoString: string | null | undefined): string {
   const date = isoString ? new Date(isoString) : new Date();
@@ -118,6 +106,7 @@ type TradeFormPrefill = {
 
 type TradeFormProps = {
   mode: "create" | "edit";
+  userId?: string;
   accounts: AccountWithBalance[];
   defaultAccountId: string | null;
   pipSizeMap: PipSizeMap;
@@ -127,6 +116,8 @@ type TradeFormProps = {
   timezone?: string;
   breakevenThresholdUsd?: number;
   availableMistakeTags?: string[];
+  availableEntryTypes?: string[];
+  availableChecklistItems?: ChecklistConfigItem[];
   topRules?: RuleToRememberRow[];
   topWeakness?: WeaknessRow | null;
   guardrailTrades?: Array<DashboardTradeInput & { account_id: string }>;
@@ -136,6 +127,7 @@ type TradeFormProps = {
 
 export function TradeForm({
   mode,
+  userId,
   accounts,
   defaultAccountId,
   pipSizeMap,
@@ -145,6 +137,8 @@ export function TradeForm({
   timezone = DEFAULT_APP_TIMEZONE,
   breakevenThresholdUsd = DEFAULT_BREAKEVEN_USD,
   availableMistakeTags,
+  availableEntryTypes,
+  availableChecklistItems,
   topRules = [],
   topWeakness = null,
   guardrailTrades = [],
@@ -215,9 +209,26 @@ export function TradeForm({
   const [htfBias, setHtfBias] = useState<HtfBias | "">(
     initialTrade?.htf_bias ?? "bullish"
   );
+  const [entryTypeOptions, setEntryTypeOptions] = useState<string[]>(() => {
+    const base = availableEntryTypes?.length
+      ? availableEntryTypes
+      : DEFAULT_ENTRY_TYPES;
+    if (
+      initialTrade?.entry_type &&
+      !base.some(
+        (t) => t.toLowerCase() === initialTrade.entry_type!.toLowerCase()
+      )
+    ) {
+      return [...base, initialTrade.entry_type];
+    }
+    return base;
+  });
   const [entryType, setEntryType] = useState<EntryType | "">(
-    initialTrade?.entry_type ?? "FVG"
+    initialTrade?.entry_type ?? entryTypeOptions[0] ?? "FVG"
   );
+  const [showCustomEntryInput, setShowCustomEntryInput] = useState(false);
+  const [customEntryTypeInput, setCustomEntryTypeInput] = useState("");
+  const [savingCustomEntryType, setSavingCustomEntryType] = useState(false);
   const [biasFlipRecent, setBiasFlipRecent] = useState<boolean>(
     initialTrade?.bias_flip_recent ?? false
   );
@@ -238,15 +249,34 @@ export function TradeForm({
   );
 
   // Pre-trade checklist & plan adherence
-  const [checklistItems, setChecklistItems] = useState<ChecklistItems>(
-    initialTrade?.checklist_items ?? {
-      htf_bias_confirmed: false,
-      m15_bos: false,
-      zone_premium_discount: false,
-      not_ranging: false,
-      sl_at_invalidation: false,
+  const [checklistFields, setChecklistFields] = useState<ChecklistConfigItem[]>(
+    () => {
+      const base = availableChecklistItems?.length
+        ? availableChecklistItems
+        : DEFAULT_CHECKLIST_ITEMS;
+      const merged = [...base];
+      if (initialTrade?.checklist_items) {
+        for (const existingKey of Object.keys(initialTrade.checklist_items)) {
+          if (!merged.some((item) => item.key === existingKey)) {
+            merged.push({
+              key: existingKey,
+              label: formatChecklistItemLabel(existingKey, merged),
+            });
+          }
+        }
+      }
+      return merged;
     }
   );
+  const [newConfluenceInput, setNewConfluenceInput] = useState("");
+  const [savingConfluence, setSavingConfluence] = useState(false);
+  const [confluenceFeedback, setConfluenceFeedback] = useState<string | null>(
+    null
+  );
+  const [checklistItems, setChecklistItems] = useState<ChecklistItems>(() => {
+    const initial: ChecklistItems = { ...(initialTrade?.checklist_items ?? {}) };
+    return initial;
+  });
   const [followedPlan, setFollowedPlan] = useState<boolean>(
     initialTrade?.followed_plan ?? true
   );
@@ -397,10 +427,11 @@ export function TradeForm({
     htfBias,
   ]);
 
-  const checkedCount = CHECKLIST_FIELDS.filter(
-    (f) => Boolean(checklistItems[f.key])
+  const checkedCount = checklistFields.filter((f) =>
+    Boolean(checklistItems[f.key])
   ).length;
-  const checklistPassed = checkedCount === CHECKLIST_FIELDS.length;
+  const checklistPassed =
+    checklistFields.length > 0 && checkedCount === checklistFields.length;
 
   function syncAutoPnl(overrides: {
     symbol?: string;
@@ -409,15 +440,27 @@ export function TradeForm({
     entryPriceInput?: string;
     exitPriceInput?: string;
   }) {
+    const nextExit = overrides.exitPriceInput ?? exitPriceInput;
+    if (nextExit.trim() && !closeTime.trim()) {
+      const nowLocal = toLocalDateTimeInput(null);
+      setCloseTime(openTime && nowLocal < openTime ? openTime : nowLocal);
+    }
     if (pnlManuallyEdited) return;
     const est = calculateGrossPnlUsd({
       symbol: overrides.symbol ?? symbol,
       direction: overrides.direction ?? direction,
       lotSize: parseOptionalNumber(overrides.lotSizeInput ?? lotSizeInput),
       entryPrice: parseOptionalNumber(overrides.entryPriceInput ?? entryPriceInput),
-      exitPrice: parseOptionalNumber(overrides.exitPriceInput ?? exitPriceInput),
+      exitPrice: parseOptionalNumber(nextExit),
     });
     setPnlUsdInput(est != null ? String(est) : "");
+  }
+
+  function autoFillCloseTimeIfClosed() {
+    if (!closeTime.trim()) {
+      const nowLocal = toLocalDateTimeInput(null);
+      setCloseTime(openTime && nowLocal < openTime ? openTime : nowLocal);
+    }
   }
 
   function toggleTag(
@@ -441,7 +484,7 @@ export function TradeForm({
     setCustomMistakeInput("");
   }
 
-  function toggleChecklistItem(key: keyof ChecklistItems) {
+  function toggleChecklistItem(key: string) {
     setChecklistItems((prev) => ({
       ...prev,
       [key]: !prev[key],
@@ -449,13 +492,97 @@ export function TradeForm({
   }
 
   function setAllChecklistItems(checked: boolean) {
-    setChecklistItems({
-      htf_bias_confirmed: checked,
-      m15_bos: checked,
-      zone_premium_discount: checked,
-      not_ranging: checked,
-      sl_at_invalidation: checked,
+    setChecklistItems((prev) => {
+      const next: ChecklistItems = { ...prev };
+      for (const field of checklistFields) {
+        next[field.key] = checked;
+      }
+      return next;
     });
+  }
+
+  async function handleAddCustomEntryType() {
+    const trimmed = customEntryTypeInput.trim();
+    if (!trimmed) return;
+
+    const existingMatch = entryTypeOptions.find(
+      (opt) => opt.toLowerCase() === trimmed.toLowerCase()
+    );
+    if (existingMatch) {
+      setEntryType(existingMatch);
+      setCustomEntryTypeInput("");
+      setShowCustomEntryInput(false);
+      return;
+    }
+
+    const updated = [...entryTypeOptions, trimmed];
+    setEntryTypeOptions(updated);
+    setEntryType(trimmed);
+    setCustomEntryTypeInput("");
+    setShowCustomEntryInput(false);
+
+    if (userId) {
+      setSavingCustomEntryType(true);
+      try {
+        const supabase = createClient();
+        await supabase
+          .from("user_settings")
+          .update({ custom_entry_types: updated })
+          .eq("user_id", userId);
+      } finally {
+        setSavingCustomEntryType(false);
+      }
+    }
+  }
+
+  async function handleAddCustomConfluence() {
+    const trimmed = newConfluenceInput.trim();
+    if (!trimmed) return;
+
+    const duplicate = checklistFields.find(
+      (item) => item.label.toLowerCase() === trimmed.toLowerCase()
+    );
+    if (duplicate) {
+      setChecklistItems((prev) => ({ ...prev, [duplicate.key]: true }));
+      setNewConfluenceInput("");
+      setConfluenceFeedback(`"${duplicate.label}" is already in your checklist.`);
+      return;
+    }
+
+    const newKey = createChecklistItemKey(
+      trimmed,
+      checklistFields.map((f) => f.key)
+    );
+    const updatedFields: ChecklistConfigItem[] = [
+      ...checklistFields,
+      { key: newKey, label: trimmed },
+    ];
+    setChecklistFields(updatedFields);
+    setChecklistItems((prev) => ({ ...prev, [newKey]: true }));
+    setNewConfluenceInput("");
+    setConfluenceFeedback(
+      userId
+        ? `Added "${trimmed}" and saved to your model.`
+        : `Added "${trimmed}" to this trade.`
+    );
+
+    if (userId) {
+      setSavingConfluence(true);
+      try {
+        const supabase = createClient();
+        const { error } = await supabase
+          .from("user_settings")
+          .update({ custom_checklist_items: updatedFields })
+          .eq("user_id", userId);
+        if (error) {
+          setConfluenceFeedback(
+            `Added for this trade (could not sync default settings: ${error.message}).`
+          );
+        }
+      } finally {
+        setSavingConfluence(false);
+      }
+    }
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -475,7 +602,9 @@ export function TradeForm({
     const exit = parseOptionalNumber(exitPriceInput);
     const pnl = parseOptionalNumber(pnlUsdInput);
     const openIso = toIsoOrNull(openTime);
-    const closeIso = toIsoOrNull(closeTime);
+    const rawCloseIso = toIsoOrNull(closeTime);
+    const closeIso =
+      rawCloseIso ?? (pnl != null || exit != null ? openIso : null);
 
     if (!normalizedSym) {
       setPersistedBooleans({ "tradelog:form:details": true });
@@ -983,12 +1112,27 @@ export function TradeForm({
             </div>
 
             <div>
-              <label
-                htmlFor="trade-close-time"
-                className="mb-1.5 block text-xs font-medium text-zinc-400"
-              >
-                Close Time (if closed)
-              </label>
+              <div className="mb-1.5 flex items-center justify-between text-xs font-medium text-zinc-400">
+                <label htmlFor="trade-close-time">Close Time (if closed)</label>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCloseTime(toLocalDateTimeInput(null))}
+                    className="font-mono text-[11px] text-emerald-400 hover:text-emerald-300"
+                  >
+                    Now
+                  </button>
+                  {closeTime && (
+                    <button
+                      type="button"
+                      onClick={() => setCloseTime("")}
+                      className="font-mono text-[11px] text-zinc-500 hover:text-zinc-300"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
               <input
                 id="trade-close-time"
                 type="datetime-local"
@@ -1028,8 +1172,12 @@ export function TradeForm({
                 step="0.01"
                 value={pnlUsdInput}
                 onChange={(e) => {
-                  setPnlUsdInput(e.target.value);
-                  setPnlManuallyEdited(e.target.value.trim().length > 0);
+                  const nextVal = e.target.value;
+                  setPnlUsdInput(nextVal);
+                  setPnlManuallyEdited(nextVal.trim().length > 0);
+                  if (nextVal.trim().length > 0) {
+                    autoFillCloseTimeIfClosed();
+                  }
                 }}
                 placeholder="Leave blank if open"
                 className={`w-full rounded-lg border bg-zinc-950 px-3 py-2 font-mono text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none ${
@@ -1239,30 +1387,74 @@ export function TradeForm({
             </div>
 
             <div>
-              <label
-                htmlFor="trade-entry-type"
-                className="mb-1.5 block text-xs font-medium text-zinc-400"
-              >
-                15M Entry Type *
-              </label>
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <label
+                  htmlFor="trade-entry-type"
+                  className="text-xs font-medium text-zinc-400"
+                >
+                  15M Entry Type *
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setShowCustomEntryInput((prev) => !prev)}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-400 hover:text-emerald-300"
+                >
+                  {showCustomEntryInput ? (
+                    <>
+                      <X className="h-3 w-3" />
+                      Cancel
+                    </>
+                  ) : (
+                    <>
+                      <Plus className="h-3 w-3" />
+                      Custom Entry
+                    </>
+                  )}
+                </button>
+              </div>
               <select
                 id="trade-entry-type"
                 required
                 value={entryType}
-                onChange={(e) =>
-                  setEntryType(e.target.value as EntryType | "")
-                }
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+                onChange={(e) => setEntryType(e.target.value)}
+                disabled={savingCustomEntryType}
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-emerald-500/60 focus:outline-none disabled:opacity-60"
               >
                 <option value="" disabled>
                   Select entry type...
                 </option>
-                {ENTRY_TYPES.map((type) => (
+                {entryTypeOptions.map((type) => (
                   <option key={type} value={type}>
                     {type}
                   </option>
                 ))}
               </select>
+
+              {showCustomEntryInput && (
+                <div className="mt-2 flex gap-1.5">
+                  <input
+                    type="text"
+                    value={customEntryTypeInput}
+                    onChange={(e) => setCustomEntryTypeInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void handleAddCustomEntryType();
+                      }
+                    }}
+                    placeholder="e.g. Liquidity Sweep, Judas Swing..."
+                    className="min-w-0 flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={!customEntryTypeInput.trim() || savingCustomEntryType}
+                    onClick={() => void handleAddCustomEntryType()}
+                    className="shrink-0 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-50"
+                  >
+                    Add
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 
@@ -1373,7 +1565,7 @@ export function TradeForm({
               }`}
             >
               {checklistPassed && <CheckCircle2 className="h-3.5 w-3.5" />}
-              {checkedCount}/{CHECKLIST_FIELDS.length}{" "}
+              {checkedCount}/{checklistFields.length}{" "}
               {checklistPassed ? "Passed" : "Checked"}
             </span>
           }
@@ -1383,7 +1575,9 @@ export function TradeForm({
               onClick={() => setAllChecklistItems(!checklistPassed)}
               className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-[11px] font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100"
             >
-              {checklistPassed ? "Uncheck All" : "Check All 5"}
+              {checklistPassed
+                ? "Uncheck All"
+                : `Check All ${checklistFields.length}`}
             </button>
           }
         >
@@ -1415,7 +1609,7 @@ export function TradeForm({
           )}
 
           <div className="mt-4 grid gap-2.5 sm:grid-cols-2">
-            {CHECKLIST_FIELDS.map((item) => (
+            {checklistFields.map((item) => (
               <label
                 key={item.key}
                 className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2.5 text-xs text-zinc-200"
@@ -1429,6 +1623,45 @@ export function TradeForm({
                 {item.label}
               </label>
             ))}
+          </div>
+
+          <div className="mt-3 rounded-lg border border-dashed border-zinc-800 bg-zinc-950/40 p-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={newConfluenceInput}
+                onChange={(e) => {
+                  setNewConfluenceInput(e.target.value);
+                  if (confluenceFeedback) setConfluenceFeedback(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void handleAddCustomConfluence();
+                  }
+                }}
+                placeholder="Add new confluence to your model (e.g. Liquidity sweep confirmed)..."
+                className="min-w-[220px] flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={!newConfluenceInput.trim() || savingConfluence}
+                onClick={() => void handleAddCustomConfluence()}
+                className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-emerald-300 transition hover:border-emerald-500/50 hover:text-emerald-200 disabled:opacity-50"
+              >
+                {savingConfluence ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Plus className="h-3.5 w-3.5" />
+                )}
+                Add Confluence
+              </button>
+            </div>
+            {confluenceFeedback && (
+              <p className="mt-1.5 text-[11px] text-emerald-400">
+                {confluenceFeedback}
+              </p>
+            )}
           </div>
 
           <label className="mt-4 flex cursor-pointer items-center gap-2.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2.5 text-xs font-medium text-zinc-100">

@@ -15,6 +15,8 @@ import {
   AlertCircle,
 } from "lucide-react";
 import type { TradeRow, AccountRow, EntryType, TradingSession, HtfBias } from "@/types/database";
+import { getEntryTypeShortLabel } from "@/lib/trading/calculations";
+import { DEFAULT_ENTRY_TYPES } from "@/lib/supabase/ensure-user-settings";
 
 type SortField = "open_time" | "symbol" | "pnl_usd" | "r_multiple" | "lot_size" | "risk_usd";
 type SortDir = "asc" | "desc";
@@ -23,6 +25,7 @@ type TradesTableProps = {
   trades: TradeRow[];
   accounts: AccountRow[];
   activeAccountId: string | null;
+  availableEntryTypes?: string[];
   thumbnailMap?: Record<string, string>;
 };
 
@@ -48,9 +51,6 @@ function SortButton({ field, label, activeField, onToggle }: SortButtonProps) {
   );
 }
 
-const ENTRY_TYPES: Array<EntryType | "Untagged"> = [
-  "FVG", "Breaker Block", "Order Block", "Supply-Demand", "Other", "Untagged",
-];
 const SESSIONS: Array<TradingSession | "Untagged"> = ["Asia", "London", "New York", "Untagged"];
 const HTF_BIASES: Array<HtfBias | "Untagged"> = ["bullish", "bearish", "Untagged"];
 
@@ -105,21 +105,23 @@ function EntryTypePill({ type }: { type: EntryType | null | undefined }) {
       </span>
     );
   }
-  const short: Record<EntryType, string> = {
-    FVG: "FVG",
-    "Breaker Block": "BB",
-    "Order Block": "OB",
-    "Supply-Demand": "SD",
-    Other: "OTH",
-  };
   return (
-    <span className="rounded-full border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-[10px] font-medium text-sky-300">
-      {short[type]}
+    <span
+      title={type}
+      className="rounded-full border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-[10px] font-medium text-sky-300"
+    >
+      {getEntryTypeShortLabel(type)}
     </span>
   );
 }
 
-export function TradesTable({ trades, accounts, activeAccountId, thumbnailMap = {} }: TradesTableProps) {
+export function TradesTable({
+  trades,
+  accounts,
+  activeAccountId,
+  availableEntryTypes,
+  thumbnailMap = {},
+}: TradesTableProps) {
   const router = useRouter();
   const [search, setSearch] = useState("");
   const [filterAccount, setFilterAccount] = useState<string>(activeAccountId ?? "all");
@@ -133,6 +135,19 @@ export function TradesTable({ trades, accounts, activeAccountId, thumbnailMap = 
   const [sortField, setSortField] = useState<SortField>("open_time");
   const [sortDir, setSortDir] = useState<SortDir>("desc");
   const [showFilters, setShowFilters] = useState(false);
+
+  const entryTypeFilterOptions = useMemo(() => {
+    const base = availableEntryTypes?.length
+      ? availableEntryTypes
+      : DEFAULT_ENTRY_TYPES;
+    const set = new Set<string>(base);
+    for (const t of trades) {
+      if (t.entry_type && t.entry_type.trim()) {
+        set.add(t.entry_type.trim());
+      }
+    }
+    return [...Array.from(set), "Untagged"];
+  }, [availableEntryTypes, trades]);
 
   const availableMistakeTags = useMemo(() => {
     const set = new Set<string>();
@@ -508,7 +523,7 @@ export function TradesTable({ trades, accounts, activeAccountId, thumbnailMap = 
               className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200 focus:outline-none"
             >
               <option value="all">All types</option>
-              {ENTRY_TYPES.map((t) => (
+              {entryTypeFilterOptions.map((t) => (
                 <option key={t} value={t}>{t}</option>
               ))}
             </select>

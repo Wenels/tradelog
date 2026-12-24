@@ -9,6 +9,8 @@ import {
   Clock,
   Globe,
   HardDrive,
+  Layers,
+  ListChecks,
   Loader2,
   Plus,
   RotateCcw,
@@ -18,10 +20,22 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type { AccountRow, PipSizeMap, UserSettingsRow } from "@/types/database";
+import type {
+  AccountRow,
+  ChecklistConfigItem,
+  PipSizeMap,
+  UserSettingsRow,
+} from "@/types/database";
 import { createClient } from "@/lib/supabase/client";
-import { DEFAULT_MISTAKE_TAGS } from "@/lib/supabase/ensure-user-settings";
 import {
+  DEFAULT_CHECKLIST_ITEMS,
+  DEFAULT_ENTRY_TYPES,
+  DEFAULT_MISTAKE_TAGS,
+  resolveChecklistItems,
+  resolveEntryTypes,
+} from "@/lib/supabase/ensure-user-settings";
+import {
+  createChecklistItemKey,
   DEFAULT_APP_TIMEZONE,
   DEFAULT_BREAKEVEN_USD,
   getSupportedIanaTimezones,
@@ -37,6 +51,8 @@ const SETTINGS_SECTION_KEYS = [
   "tradelog:settings:timezone",
   "tradelog:settings:guardrails",
   "tradelog:settings:pips",
+  "tradelog:settings:entry-types",
+  "tradelog:settings:checklist",
   "tradelog:settings:mistakes",
   "tradelog:settings:csv-export",
   "tradelog:settings:csv-import",
@@ -120,6 +136,14 @@ export function SettingsForm({
       : DEFAULT_MISTAKE_TAGS
   );
   const [newMistakeTag, setNewMistakeTag] = useState("");
+  const [entryTypes, setEntryTypes] = useState<string[]>(() =>
+    resolveEntryTypes(initialSettings?.custom_entry_types)
+  );
+  const [newEntryType, setNewEntryType] = useState("");
+  const [checklistItemsConfig, setChecklistItemsConfig] = useState<
+    ChecklistConfigItem[]
+  >(() => resolveChecklistItems(initialSettings?.custom_checklist_items));
+  const [newConfluenceLabel, setNewConfluenceLabel] = useState("");
 
   const [saving, setSaving] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -180,6 +204,48 @@ export function SettingsForm({
     setMistakeTags((prev) => prev.filter((t) => t !== tag));
   }
 
+  function addEntryType() {
+    const trimmed = newEntryType.trim();
+    if (!trimmed) return;
+    if (!entryTypes.some((t) => t.toLowerCase() === trimmed.toLowerCase())) {
+      setEntryTypes((prev) => [...prev, trimmed]);
+    }
+    setNewEntryType("");
+  }
+
+  function removeEntryType(entry: string) {
+    if (entryTypes.length <= 1) return;
+    setEntryTypes((prev) => prev.filter((t) => t !== entry));
+  }
+
+  function addConfluenceItem() {
+    const trimmed = newConfluenceLabel.trim();
+    if (!trimmed) return;
+    if (
+      !checklistItemsConfig.some(
+        (c) => c.label.toLowerCase() === trimmed.toLowerCase()
+      )
+    ) {
+      const key = createChecklistItemKey(
+        trimmed,
+        checklistItemsConfig.map((c) => c.key)
+      );
+      setChecklistItemsConfig((prev) => [...prev, { key, label: trimmed }]);
+    }
+    setNewConfluenceLabel("");
+  }
+
+  function removeConfluenceItem(key: string) {
+    if (checklistItemsConfig.length <= 1) return;
+    setChecklistItemsConfig((prev) => prev.filter((c) => c.key !== key));
+  }
+
+  function updateConfluenceLabel(key: string, label: string) {
+    setChecklistItemsConfig((prev) =>
+      prev.map((c) => (c.key === key ? { ...c, label } : c))
+    );
+  }
+
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setErrorMessage(null);
@@ -232,6 +298,18 @@ export function SettingsForm({
       return;
     }
 
+    const cleanedChecklist = checklistItemsConfig
+      .map((item) => ({ key: item.key.trim(), label: item.label.trim() }))
+      .filter((item) => item.key.length > 0 && item.label.length > 0);
+    if (cleanedChecklist.length === 0) {
+      setErrorMessage("Keep at least one pre-trade checklist confluence.");
+      return;
+    }
+    if (entryTypes.length === 0) {
+      setErrorMessage("Keep at least one 15M entry type.");
+      return;
+    }
+
     setSaving(true);
     try {
       const supabase = createClient();
@@ -245,6 +323,8 @@ export function SettingsForm({
           max_trades_per_day: parsedMaxTrades,
           pip_size_per_symbol: nextPipMap,
           custom_mistake_tags: mistakeTags,
+          custom_entry_types: entryTypes,
+          custom_checklist_items: cleanedChecklist,
         },
         { onConflict: "user_id" }
       );
@@ -597,6 +677,154 @@ export function SettingsForm({
               </button>
             </div>
           ))}
+        </div>
+      </CollapsibleSection>
+
+      {/* Custom 15M Entry Types */}
+      <CollapsibleSection
+        title="15M Entry Types (Custom Setups)"
+        subtitle="Models available in Add/Edit Trade and tracked individually in Analytics"
+        icon={<Layers className="h-4 w-4 text-sky-400" />}
+        storageKey="tradelog:settings:entry-types"
+        defaultOpen
+        contentClassName="border-t border-zinc-800/70 p-5 space-y-4"
+        summary={
+          <span className="rounded-full bg-zinc-800 px-2 py-0.5 font-mono text-[11px] text-zinc-300">
+            {entryTypes.length} setup{entryTypes.length === 1 ? "" : "s"}
+          </span>
+        }
+        headerActions={
+          <button
+            type="button"
+            onClick={() => setEntryTypes([...DEFAULT_ENTRY_TYPES])}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:border-zinc-700"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Reset Defaults
+          </button>
+        }
+      >
+        <div className="flex flex-wrap gap-1.5">
+          {entryTypes.map((type) => (
+            <span
+              key={type}
+              className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/30 bg-sky-500/10 px-3 py-1 text-xs font-medium text-sky-200"
+            >
+              {type}
+              <button
+                type="button"
+                disabled={entryTypes.length <= 1}
+                onClick={() => removeEntryType(type)}
+                aria-label={`Remove ${type}`}
+                className="text-sky-300/70 hover:text-sky-100 disabled:opacity-30"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          ))}
+        </div>
+
+        <div className="flex gap-2">
+          <input
+            type="text"
+            value={newEntryType}
+            onChange={(e) => setNewEntryType(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                addEntryType();
+              }
+            }}
+            placeholder="Add custom entry type (e.g. Liquidity Sweep)..."
+            className="w-72 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
+          />
+          <button
+            type="button"
+            onClick={addEntryType}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-medium text-zinc-300 hover:border-zinc-700 hover:text-zinc-100"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Add Entry Type
+          </button>
+        </div>
+      </CollapsibleSection>
+
+      {/* Pre-Trade Checklist Confluences */}
+      <CollapsibleSection
+        title="Pre-Trade Checklist Confluences"
+        subtitle="Customize the checklist items required before taking a trade as your model evolves"
+        icon={<ListChecks className="h-4 w-4 text-emerald-400" />}
+        storageKey="tradelog:settings:checklist"
+        defaultOpen
+        contentClassName="border-t border-zinc-800/70 p-5 space-y-4"
+        summary={
+          <span className="rounded-full bg-zinc-800 px-2 py-0.5 font-mono text-[11px] text-zinc-300">
+            {checklistItemsConfig.length} rule
+            {checklistItemsConfig.length === 1 ? "" : "s"}
+          </span>
+        }
+        headerActions={
+          <button
+            type="button"
+            onClick={() =>
+              setChecklistItemsConfig([...DEFAULT_CHECKLIST_ITEMS])
+            }
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:border-zinc-700"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Reset Defaults
+          </button>
+        }
+      >
+        <div className="space-y-2">
+          {checklistItemsConfig.map((item, idx) => (
+            <div key={item.key} className="flex items-center gap-2">
+              <span className="w-6 text-right font-mono text-xs text-zinc-500">
+                {idx + 1}.
+              </span>
+              <input
+                type="text"
+                value={item.label}
+                onChange={(e) =>
+                  updateConfluenceLabel(item.key, e.target.value)
+                }
+                className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={checklistItemsConfig.length <= 1}
+                onClick={() => removeConfluenceItem(item.key)}
+                aria-label={`Remove ${item.label}`}
+                className="rounded-lg p-2 text-zinc-500 transition hover:bg-zinc-800 hover:text-rose-400 disabled:opacity-30"
+              >
+                <Trash2 className="h-4 w-4" />
+              </button>
+            </div>
+          ))}
+        </div>
+
+        <div className="flex gap-2">
+          <input
+            type="text"
+            value={newConfluenceLabel}
+            onChange={(e) => setNewConfluenceLabel(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                addConfluenceItem();
+              }
+            }}
+            placeholder="Add new confluence (e.g. News calendar clear)..."
+            className="w-80 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
+          />
+          <button
+            type="button"
+            onClick={addConfluenceItem}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-medium text-zinc-300 hover:border-zinc-700 hover:text-zinc-100"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Add Confluence
+          </button>
         </div>
       </CollapsibleSection>
 

@@ -1017,16 +1017,63 @@ export function getUtcPaddedDateBounds(
   return { gteIso, lteIso };
 }
 
+/**
+ * Returns a valid close_time string, falling back to open_time if a closed trade
+ * (pnl_usd != null) was saved without an explicit close timestamp.
+ */
+export function resolveEffectiveCloseTime(trade: {
+  open_time: string;
+  close_time: string | null;
+}): string | null {
+  if (
+    trade.close_time != null &&
+    trade.close_time.trim() !== "" &&
+    !Number.isNaN(new Date(trade.close_time).getTime())
+  ) {
+    return trade.close_time;
+  }
+  if (
+    trade.open_time &&
+    trade.open_time.trim() !== "" &&
+    !Number.isNaN(new Date(trade.open_time).getTime())
+  ) {
+    return trade.open_time;
+  }
+  return null;
+}
+
+/**
+ * Returns true if the trade has valid realized P&L and a valid close (or fallback open) timestamp.
+ */
 export function isClosedDashboardTrade(
   trade: DashboardTradeInput
 ): trade is ClosedDashboardTrade {
   return (
-    trade.close_time != null &&
-    trade.close_time.trim() !== "" &&
-    !Number.isNaN(new Date(trade.close_time).getTime()) &&
     trade.pnl_usd != null &&
-    Number.isFinite(trade.pnl_usd)
+    Number.isFinite(trade.pnl_usd) &&
+    resolveEffectiveCloseTime(trade) !== null
   );
+}
+
+/**
+ * Maps any closed trade (pnl_usd != null) so close_time is always populated
+ * (falling back to open_time when close_time is null). Open trades are omitted.
+ */
+export function normalizeClosedTrades<T extends DashboardTradeInput>(
+  trades: readonly T[]
+): Array<T & ClosedDashboardTrade> {
+  const result: Array<T & ClosedDashboardTrade> = [];
+  for (const t of trades) {
+    if (t.pnl_usd == null || !Number.isFinite(t.pnl_usd)) continue;
+    const effectiveClose = resolveEffectiveCloseTime(t);
+    if (!effectiveClose) continue;
+    result.push({
+      ...t,
+      close_time: effectiveClose,
+      pnl_usd: t.pnl_usd,
+    });
+  }
+  return result;
 }
 
 export function sortClosedTradesAscending<T extends ClosedDashboardTrade>(
@@ -1082,10 +1129,7 @@ export function filterDashboardTrades<T extends DashboardTradeInput>(
       : null;
 
   const closedMatchingSymbolAndSample = sortClosedTradesAscending(
-    trades.filter((t): t is T & ClosedDashboardTrade => {
-      if (!isClosedDashboardTrade(t)) {
-        return false;
-      }
+    normalizeClosedTrades(trades).filter((t) => {
       if (!options.includeSample && t.is_sample) {
         return false;
       }
@@ -1573,6 +1617,86 @@ const ENTRY_TYPE_COLORS: Record<string, string> = {
   Untagged: "#71717a",
 };
 
+const CUSTOM_SERIES_COLORS = [
+  "#ec4899",
+  "#14b8a6",
+  "#f97316",
+  "#84cc16",
+  "#06b6d4",
+  "#e879f9",
+] as const;
+
+const KNOWN_CHECKLIST_LABELS: Record<string, string> = {
+  htf_bias_confirmed: "4H bias confirmed",
+  m15_bos: "15M Break of Structure (BOS)",
+  zone_premium_discount: "Zone in premium (sell) / discount (buy)",
+  not_ranging: "Not a ranging market",
+  sl_at_invalidation: "SL placed at structural invalidation",
+};
+
+/**
+ * Generates a unique snake_case key for a user-defined checklist confluence.
+ */
+export function createChecklistItemKey(
+  label: string,
+  existingKeys: readonly string[]
+): string {
+  const base = label
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  const prefix = base || "confluence";
+  const taken = new Set(existingKeys);
+  if (!taken.has(prefix)) return prefix;
+  let suffix = 2;
+  while (taken.has(`${prefix}_${suffix}`)) {
+    suffix += 1;
+  }
+  return `${prefix}_${suffix}`;
+}
+
+/**
+ * Converts a stored checklist key back into a readable label when an item is
+ * no longer in the active template (e.g., on older historical trades).
+ */
+export function formatChecklistItemLabel(
+  key: string,
+  configured: ReadonlyArray<{ key: string; label: string }> = []
+): string {
+  const match = configured.find((c) => c.key === key);
+  if (match) return match.label;
+  if (KNOWN_CHECKLIST_LABELS[key]) return KNOWN_CHECKLIST_LABELS[key];
+  return key
+    .replace(/_/g, " ")
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+/**
+ * Produces a short badge abbreviation (2-4 chars) for any entry type name.
+ */
+export function getEntryTypeShortLabel(entryType: string): string {
+  const fixed: Record<string, string> = {
+    FVG: "FVG",
+    "Breaker Block": "BB",
+    "Order Block": "OB",
+    "Supply-Demand": "SD",
+    Other: "OTH",
+  };
+  if (fixed[entryType]) return fixed[entryType];
+  const words = entryType
+    .trim()
+    .split(/[\s\-_/]+/)
+    .filter(Boolean);
+  if (words.length >= 2) {
+    return words
+      .slice(0, 3)
+      .map((w) => w[0].toUpperCase())
+      .join("");
+  }
+  return entryType.trim().slice(0, 4).toUpperCase();
+}
+
 const SESSION_ORDER = ["Asia", "London", "New York", "Untagged"] as const;
 
 const SESSION_COLORS: Record<string, string> = {
@@ -1603,13 +1727,18 @@ function buildCountSlices(
       });
     }
   }
+  let extraColorIdx = 0;
   for (const [key, count] of counts.entries()) {
     if (!orderedKeys.includes(key) && count > 0) {
+      const color =
+        colors[key] ??
+        CUSTOM_SERIES_COLORS[extraColorIdx % CUSTOM_SERIES_COLORS.length];
+      extraColorIdx += 1;
       items.push({
         name: key,
         count,
         percent: roundTo((count / total) * 100, 1),
-        color: colors[key] ?? "#71717a",
+        color,
       });
     }
   }
@@ -3069,7 +3198,7 @@ export function evaluateAccountGuardrails(
 
   // 1. Consecutive losses across closed trades (ordered by close_time)
   const closedOrdered = sortClosedTradesAscending(
-    scopedTrades.filter(isClosedDashboardTrade)
+    normalizeClosedTrades(scopedTrades)
   );
   let consecutiveLosses = 0;
   for (let i = closedOrdered.length - 1; i >= 0; i--) {
@@ -3089,15 +3218,14 @@ export function evaluateAccountGuardrails(
 
   for (const trade of scopedTrades) {
     const openKey = formatDateKeyInTimezone(trade.open_time, tz);
-    const closeKey = trade.close_time
-      ? formatDateKeyInTimezone(trade.close_time, tz)
+    const hasPnl = trade.pnl_usd != null && Number.isFinite(trade.pnl_usd);
+    const effectiveClose = hasPnl ? resolveEffectiveCloseTime(trade) : trade.close_time;
+    const closeKey = effectiveClose
+      ? formatDateKeyInTimezone(effectiveClose, tz)
       : "";
 
     const isOpenedToday = openKey === todayKey;
-    const isClosedToday =
-      closeKey === todayKey &&
-      trade.pnl_usd != null &&
-      Number.isFinite(trade.pnl_usd);
+    const isClosedToday = closeKey === todayKey && hasPnl;
 
     if (isOpenedToday) {
       todayTradeCount += 1;
@@ -3204,8 +3332,7 @@ export function buildWeeklyReviewSummary(
   const includeSample = options.includeSample ?? false;
 
   const weekTrades = sortClosedTradesAscending(
-    trades.filter((t): t is ClosedReviewTrade => {
-      if (!isClosedDashboardTrade(t)) return false;
+    normalizeClosedTrades(trades).filter((t) => {
       if (!includeSample && t.is_sample) return false;
       const closeKey = formatDateKeyInTimezone(t.close_time, tz);
       return Boolean(

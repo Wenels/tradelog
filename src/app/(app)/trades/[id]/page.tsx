@@ -3,6 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import {
   DEFAULT_PIP_SIZES,
   ensureUserSettings,
+  resolveChecklistItems,
 } from "@/lib/supabase/ensure-user-settings";
 import { TradeDetailView } from "@/components/trades/trade-detail-view";
 
@@ -54,6 +55,9 @@ export default async function TradeDetailPage({ params }: TradeDetailPageProps) 
       trade={trade}
       account={account ?? null}
       pipSizeMap={settings?.pip_size_per_symbol ?? DEFAULT_PIP_SIZES}
+      availableChecklistItems={resolveChecklistItems(
+        settings?.custom_checklist_items
+      )}
       userId={user?.id ?? ""}
     />
   );

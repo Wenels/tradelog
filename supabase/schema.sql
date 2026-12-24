@@ -87,7 +87,7 @@ create table if not exists public.trades (
   session text check (session in ('Asia', 'London', 'New York')),
   htf_bias text check (htf_bias in ('bullish', 'bearish')),
   bias_flip_recent boolean not null default false,
-  entry_type text check (entry_type in ('FVG', 'Breaker Block', 'Order Block', 'Supply-Demand', 'Other')),
+  entry_type text check (entry_type is null or char_length(trim(entry_type)) > 0),
   zone_correct boolean not null default false,
   liquidity_target boolean not null default false,
 
@@ -435,6 +435,20 @@ create table if not exists public.user_settings (
     're-entered right after a close',
     'skipped checklist'
   ]::text[],
+  custom_entry_types text[] not null default array[
+    'FVG',
+    'Breaker Block',
+    'Order Block',
+    'Supply-Demand',
+    'Other'
+  ]::text[],
+  custom_checklist_items jsonb not null default '[
+    {"key": "htf_bias_confirmed", "label": "4H bias confirmed"},
+    {"key": "m15_bos", "label": "15M Break of Structure (BOS)"},
+    {"key": "zone_premium_discount", "label": "Zone in premium (sell) / discount (buy)"},
+    {"key": "not_ranging", "label": "Not a ranging market"},
+    {"key": "sl_at_invalidation", "label": "SL placed at structural invalidation"}
+  ]'::jsonb,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );

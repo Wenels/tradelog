@@ -10,12 +10,7 @@ export type AccountType = "demo" | "live";
 export type Direction = "buy" | "sell";
 export type TradingSession = "Asia" | "London" | "New York";
 export type HtfBias = "bullish" | "bearish";
-export type EntryType =
-  | "FVG"
-  | "Breaker Block"
-  | "Order Block"
-  | "Supply-Demand"
-  | "Other";
+export type EntryType = string;
 export type ScreenshotLabel =
   | "4H bias"
   | "15M structure"
@@ -33,13 +28,12 @@ export type JournalEntryType =
 
 export type PipSizeMap = Record<string, number>;
 
-export type ChecklistItems = {
-  htf_bias_confirmed?: boolean;
-  m15_bos?: boolean;
-  zone_premium_discount?: boolean;
-  not_ranging?: boolean;
-  sl_at_invalidation?: boolean;
+export type ChecklistConfigItem = {
+  key: string;
+  label: string;
 };
+
+export type ChecklistItems = Record<string, boolean | undefined>;
 
 export type AccountRow = {
   id: string;
@@ -301,6 +295,8 @@ export type UserSettingsRow = {
   breakeven_threshold_usd: number;
   pip_size_per_symbol: PipSizeMap;
   custom_mistake_tags: string[];
+  custom_entry_types: string[];
+  custom_checklist_items: ChecklistConfigItem[];
   created_at: string;
   updated_at: string;
 };
@@ -314,6 +310,8 @@ export type UserSettingsInsert = {
   breakeven_threshold_usd?: number;
   pip_size_per_symbol?: PipSizeMap;
   custom_mistake_tags?: string[];
+  custom_entry_types?: string[];
+  custom_checklist_items?: ChecklistConfigItem[];
   created_at?: string;
   updated_at?: string;
 };
