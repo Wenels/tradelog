@@ -343,7 +343,7 @@ export function TradesTable({
             href="/settings#csv-tools"
             className="inline-flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100"
           >
-            CSV Import / Backup
+            CSV Import / PDF Report
           </Link>
           <Link
             href="/trades/new"

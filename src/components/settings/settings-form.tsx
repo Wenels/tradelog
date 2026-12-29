@@ -916,13 +916,19 @@ export function SettingsForm({
       </div>
       </form>
 
-      {/* Exness CSV Import & Full Backup Export */}
+      {/* Exness CSV Import & Visual PDF Report Export */}
       <CsvImportExport
         userId={userId}
         accounts={accounts}
         activeAccountId={activeAccountId}
         pipSizeMap={currentPipMapForCsv}
         userTimezone={tzValid ? trimmedTz : DEFAULT_APP_TIMEZONE}
+        breakevenThresholdUsd={
+          Number.isFinite(Number(breakevenThreshold)) &&
+          Number(breakevenThreshold) >= 0
+            ? Number(breakevenThreshold)
+            : DEFAULT_BREAKEVEN_USD
+        }
       />
     </div>
   );
